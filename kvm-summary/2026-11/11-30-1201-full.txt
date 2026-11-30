@@ -1,0 +1,951 @@
+
+On /root/mail/repo:
+From f0d9040293 to cc248a0d34
+KVM mailing list update from f0d9040293 to cc248a0d34
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     24 amazon.com
+      4 mails.ucas.ac.cn
+      2 gmail.com
+
+Top 15 contributors (Based on Email Body)
+
+     24  Alexander Graf <graf@amazon.com>
+      4  Tan Chi <tanchi25@mails.ucas.ac.cn>
+      1  Nguyen Dinh Phi <phind.uet@gmail.com>
+      1  John Ho <jckmail23@gmail.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+[PATCH v2 23/23] nitro_enclaves: Time the wait for the device to turn off by the clock
+Author: Alexander Graf <graf@amazon.com>
+
+Unbind, shutdown and the next probe give the nitro_enclaves device
+NE_DEFAULT_TIMEOUT_MSECS, 120 s, to turn off. The device turns off only
+once it has stopped every enclave and scrubbed its memory, which can
+take as long as a single ENCLAVE_STOP. ne_pci_dev_disable() also counts
+the wait in 10 ms steps of msleep_interruptible(). At HZ=100 each step
+sleeps two jiffies, so the wait takes 240 s, and with a signal pending
+it does not sleep at all.
+
+Allow the device NE_FREE_TIMEOUT_MSECS, 10 minutes, as for ENCLAVE_STOP,
+and poll the register with readx_poll_timeout(), which keeps a ktime
+deadline.
+
+Kiro, an AI coding assistant, found this while timing an unbind on
+hardware.
+
+Fixes: 89308c11ae3b ("nitro_enclaves: Init PCI device driver")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_pci_dev.c | 21 ++++++++-------------
+ 1 file changed, 8 insertions(+), 13 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 22/23] nitro_enclaves: Index CPU pool cores by sibling mask
+Author: Alexander Graf <graf@amazon.com>
+
+An enclave on a host whose CPU pool spans two packages can get the
+threads of a core on a different package. The pool indexes
+avail_threads_per_core[] by topology_core_id(), which is package-local
+on x86, so two cores in different packages share one entry.
+
+Walk the sibling mask of each pool CPU instead, in
+ne_build_core_slots(), which gives each core its own entry and counts
+the cores of the pool. An enclave copies that count at NE_CREATE_VM.
+NE_ADD_VCPU now bounds vcpu_id by nr_cpu_ids instead of the thread count
+of the pool, so an id above the old bound that the pool does not hold
+answers NE_ERR_VCPU_NOT_IN_CPU_POOL instead of NE_ERR_INVALID_VCPU.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+v1 -> v2:
+
+  - Return the slots in local arrays for the reworked pool setup
+  - Build the slots under the CPU hotplug read lock, not the pool mutex
+
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 171 ++++++++++++++--------
+ drivers/virt/nitro_enclaves/ne_misc_dev.h |  16 +-
+ 2 files changed, 116 insertions(+), 71 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 21/23] nitro_enclaves: Let 32-bit processes use the ioctl interface
+Author: Alexander Graf <graf@amazon.com>
+
+A 32-bit process on a 64-bit kernel gets -ENOTTY for every NE ioctl,
+because neither the misc device nor an enclave fd sets .compat_ioctl.
+The ioctl arguments don't require translation, so just add the default
+compat_ioctl pointer to them and hence enable 32bit user space to drive
+the device as well.
+
+Fixes: 38907e124088 ("nitro_enclaves: Add logic for creating an enclave VM")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 20/23] nitro_enclaves: Set up the CPU pool under the CPU hotplug read lock
+Author: Alexander Graf <graf@amazon.com>
+
+An admin who writes a CPU list to ne_cpus while a CPU goes offline can
+get a pool built from the topology before and after that CPU went.
+ne_setup_cpu_pool() reads cpu_is_offline(), cpu_to_node() and
+topology_sibling_cpumask() for the list without the CPU hotplug lock.
+
+Take cpus_read_lock() over those reads, and drop it before the CPUs are
+offlined, because remove_cpu() takes the write side. The failure paths
+before the drop share one cpus_read_unlock().
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+v1 -> v2:
+
+  - Adapt to the pool setup that offlines the CPUs with no lock held
+  - Unwind failures before the lock drop with one cpus_read_unlock()
+
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 31 +++++++++++++++++------
+ 1 file changed, 23 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 19/23] nitro_enclaves: Build the boot-time CPU pool once the CPUs are online
+Author: Alexander Graf <graf@amazon.com>
+
+An admin who passes nitro_enclaves.ne_cpus= to a kernel with the driver
+built in gets no CPU pool, and this not very informative error message:
+
+  Booting kernel: `2-5' invalid for parameter `nitro_enclaves.ne_cpus'
+
+The parameter setter runs from parse_args() in start_kernel(), before
+the page allocator and the secondary CPUs are up. Building a pool needs
+both.
+
+Keep a value that arrives while system_state is SYSTEM_BOOTING in
+ne_cpus, note its parameter in ne_cpus_kp, and build the pool from it in
+ne_init(), which runs once both are up. The pool building moves into
+ne_replace_cpu_pool() for that. That way a valid list on the command
+line gets its pool, and an invalid one reports why. A list that ne_init()
+rejects is cleared out of ne_cpus, so the parameter does not keep naming
+a pool that was never built.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+v1 -> v2:
+
+  - Clear ne_cpus when ne_init() rejects the boot-time list (Sashiko)
+
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 67 +++++++++++++++++++++--
+ 1 file changed, 62 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 18/23] nitro_enclaves: Free the CPU pool that ne_exit() does not see
+Author: Alexander Graf <graf@amazon.com>
+
+When the kernel command line carries nitro_enclaves.ne_cpus=, modprobe
+passes that value to the module ahead of its own arguments. A
+"modprobe nitro_enclaves ne_cpus=banana" then builds the pool from the
+command line value and offlines its CPUs. The second value fails to
+parse, which keeps that pool and aborts the load. ne_exit() does not run
+for a failed load, so the pool stays allocated with its CPUs offline.
+Every later modprobe fails with "CPU 2 is offline, has to be online to
+get its metadata" until someone onlines the CPUs by hand. Any other load
+failure after a pool was built ends the same way.
+
+rmmod can leave a pool behind too. A write to the ne_cpus parameter
+takes no reference on the module, so ne_exit() can tear down the pool
+while the write is still offlining the CPUs of a new one. The write then
+publishes its pool after the module tore down the old one.
+
+The module loader calls the free callback of every parameter when a load
+fails at or after the point where it parses the arguments. It also calls
+it on unload, after removing the parameter files, which waits for any
+write in progress and refuses new ones. Tear down the pool there.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 17/23] nitro_enclaves: Free the CPU pool when driver registration fails
+Author: Alexander Graf <graf@amazon.com>
+
+When the module loads with a ne_cpus= parameter, the setter builds the
+CPU pool and offlines its CPUs before ne_init() runs. A
+pci_register_driver() failure then unloads the module with the pool
+still allocated and its CPUs offline, and only onlining them by hand
+brings them back.
+
+Tear down the pool when the driver cannot register.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 16/23] nitro_enclaves: Initialise the CPU pool mutex statically
+Author: Alexander Graf <graf@amazon.com>
+
+The ne_cpus setter can run before ne_init(), when the parameter is given
+at boot or to modprobe, and then takes ne_cpu_pool.mutex before
+mutex_init() ran on it. Initialise the mutex in its definition instead.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 15/23] nitro_enclaves: Put the CPU pool back when the new CPU list is refused
+Author: Alexander Graf <graf@amazon.com>
+
+An admin who writes a CPU list that the driver refuses, for example one
+that names CPU 0, leaves out a sibling or spans two NUMA nodes, loses
+the pool that was there. The checks need every CPU of the list online
+and a CPU the pool holds is offline, so they can only run after the old
+pool is torn down.
+
+Snapshot the CPUs of the pool before the teardown, and set the pool up
+again from the snapshot when the new list is refused. Where that fails
+as well, clear ne_cpus so that it does not name a pool that is gone.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 43 +++++++++++++++++++----
+ 1 file changed, 37 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 14/23] nitro_enclaves: Keep the CPU pool when the new CPU list does not parse
+Author: Alexander Graf <graf@amazon.com>
+
+An admin who mistypes a CPU list into ne_cpus loses the pool that was
+there, because ne_set_kernel_param() tears the pool down before
+ne_setup_cpu_pool() parses the new value. The write fails, but the
+pool's CPUs come back online and ne_cpus reads empty.
+
+A list that parses but does not fit the 512 byte ne_cpus buffer fails
+the same way, only later: param_set_copystring() refuses it at the end
+of the replace, after the new pool is already in place, and the
+teardown that follows destroys a pool a new enclave may already have
+drawn threads from. A sysfs write takes a page, and a list of
+single-CPU entries for 128 CPUs is over 600 bytes, so a valid list can
+reach this.
+
+Parse the list and check its length before the teardown and pass the
+mask down. The other checks stay after the teardown, because they want
+every CPU of the list online, and a list that extends the current pool
+names offline CPUs.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+v1 -> v2:
+
+  - Refuse a list that does not fit ne_cpus before replacing the pool
+
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 77 ++++++++++++++---------
+ 1 file changed, 46 insertions(+), 31 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 13/23] nitro_enclaves: Do not report a torn down CPU pool as set
+Author: Alexander Graf <graf@amazon.com>
+
+An admin who writes a CPU list to ne_cpus can be told that the write
+succeeded while the driver is left with no CPU pool: remove_cpu()
+returns 1 for a CPU that went offline after the list was checked, and
+ne_set_kernel_param() only tests for a negative value. Return -EINVAL,
+as for a list that names an offline CPU.
+
+Fixes: ff8a4d3e3a99 ("nitro_enclaves: Add logic for setting an enclave vCPU")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 12/23] nitro_enclaves: Do not return enclave threads to a replaced CPU pool
+Author: Alexander Graf <graf@amazon.com>
+
+A write to ne_cpus checks that no enclave exists, drops
+enclaves_list_mutex and then replaces the CPU pool, so an NE_CREATE_VM
+in between gets an enclave whose release writes into the freed pool.
+Hold the mutex across the check and take the pool out of the driver's
+view before dropping it, and take it and ne_devs.lock killable, as the
+ioctls do. An NE_CREATE_VM that runs while the pool is being replaced
+then sees no pool and is refused, instead of caching the one that is
+going away. The CPUs of the old and the new pool change state only once
+the locks drop: remove_cpu() and add_cpu() take device_hotplug_lock,
+which ACPI hotplug holds around the probe and remove callbacks that
+take ne_devs.lock for writing.
+
+Fixes: 9c8eb50fe9e2 ("nitro_enclaves: Add logic for terminating an enclave")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+v1 -> v2:
+
+  - Drop the driver locks before onlining or offlining CPUs (Sashiko)
+  - Refuse an NE_CREATE_VM that races a replace instead of blocking it
+
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 89 ++++++++++++++---------
+ 1 file changed, 55 insertions(+), 34 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 11/23] nitro_enclaves: Let the region tracking arrays fall back to vmalloc
+Author: Alexander Graf <graf@amazon.com>
+
+NE_SET_USER_MEMORY_REGION allocates two tracking arrays that grow with
+the region, and for a large region kzalloc_objs() fails with a WARN.
+Neither needs physically contiguous memory, so allocate both with
+kvzalloc_objs(), with __GFP_NOWARN since a region can push even
+kvmalloc() past its limit.
+
+Fixes: 7dc9d4309fdb ("nitro_enclaves: Add logic for setting an enclave memory region")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 18 ++++++++++--------
+ 1 file changed, 10 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 10/23] nitro_enclaves: Wait for file operations before unbinding the PCI device
+Author: Alexander Graf <graf@amazon.com>
+
+User space may hold enclave fds and /dev/nitro_enclaves fds across a
+sysfs unbind or a hot-unplug of the NE PCI device. Their ioctls and
+their release then use ne_devs.ne_pci_dev and ne_misc_dev.this_device
+after ne_pci_remove() freed both, or oops on the NULL pointer it
+leaves behind.
+
+Add ne_devs.lock, a rw_semaphore that probe and remove hold for writing
+and the file operations hold for reading, so that remove waits for the
+ones in flight. A release or a remove can hold it for minutes while the
+device frees a slot, so the ioctls take it with down_read_killable().
+Remove then marks every enclave detached, which wakes its poll like an
+out-of-band event, and an ioctl on a detached enclave, or on the misc
+device while no device is bound, fails with -ENODEV. A detached enclave
+keeps its memory and CPUs on release, because the device that could
+confirm that they are free is gone.
+
+A second NE PCI function would overwrite ne_devs.ne_pci_dev at probe, so
+refuse it with -EBUSY.
+
+Kiro, an AI coding assistant, found this while checking device removal
+with enclave fds still open.
+
+Fixes: 38907e124088 ("nitro_enclaves: Add logic for creating an enclave VM")
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 93 +++++++++++++++++++----
+ drivers/virt/nitro_enclaves/ne_misc_dev.h |  8 ++
+ drivers/virt/nitro_enclaves/ne_pci_dev.c  | 62 +++++++++++++++
+ 3 files changed, 148 insertions(+), 15 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 09/23] nitro_enclaves: Online and offline pool CPUs with no pool lock held
+Author: Alexander Graf <graf@amazon.com>
+
+remove_cpu() and add_cpu() take device_hotplug_lock, and the driver
+calls both with the CPU pool mutex held. ACPI hotplug holds
+device_hotplug_lock around a device's probe and remove callbacks, and
+enclave creation takes the pool mutex with the enclave list mutex held.
+In preparation to make remove wait for the driver's file operations,
+rework pool setup and teardown so that no CPU changes state under the
+pool mutex: a remove that waits on a lock an ioctl holds, while the
+ioctl waits for the pool mutex and a pool change waits for
+device_hotplug_lock, would deadlock.
+
+Build a new pool in local memory, offline its CPUs with no locks held,
+and publish the finished pool as the last step. Tear a pool down by
+taking it out of the driver's view first, and online its CPUs once no
+reader can see them. The pool mutex then only guards the switch of the
+pool fields, so a reader sees the whole pool or none of it. Two pool
+changes cannot interleave: the kernel holds the parameter lock across
+the ne_cpus setter.
+
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 148 ++++++++++++++--------
+ 1 file changed, 98 insertions(+), 50 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 08/23] nitro_enclaves: Set up the device state before requesting its interrupts
+Author: Alexander Graf <graf@amazon.com>
+
+A nitro_enclaves device left enabled by a previous kernel, for example
+before a kdump capture kernel binds it, may raise an interrupt as soon
+as the driver requests its MSI-X vectors. ne_pci_probe() requests them
+before it initialises the reply wait queue, the enclave list and the
+mutexes the handlers use, so such an interrupt oopses the kernel while
+it binds the device.
+
+Initialise those fields ahead of ne_setup_msix(). ne_devs.ne_pci_dev
+stays beside misc_register(), because setting it publishes the device to
+the ioctl paths.
+
+Fixes: ad2b6980d0d3 ("nitro_enclaves: Handle PCI device command requests")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+v1 -> v2:
+
+  - Add the Fixes: tag and Cc: stable (Sashiko)
+
+ drivers/virt/nitro_enclaves/ne_pci_dev.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 07/23] nitro_enclaves: Stop sending commands to a broken device
+Author: Alexander Graf <graf@amazon.com>
+
+The Nitro Enclaves device always answers quickly to its commands. Consider
+it broken if it does not reply to a command within 120s. Except for
+STOP/FREE commands which legitimately may take longer because the
+hypervisor performs cleanup work that may take some time. For those,
+use a 10 minute timeout.
+
+Rework the request handler logic to enforce these limits. But still keep
+processes killable during that time. Except for stop commands, which
+are used as part of the slot shutdown sequence and have to block.
+
+If a STOP/FREE command failed to respond in time (10 minutes), the
+device is clearly broken. Switch to a mode then where it no longer
+accepts any new commands.
+
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 20 ++-----
+ drivers/virt/nitro_enclaves/ne_pci_dev.c  | 63 ++++++++++++++++++-----
+ drivers/virt/nitro_enclaves/ne_pci_dev.h  |  4 ++
+ 3 files changed, 59 insertions(+), 28 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 06/23] nitro_enclaves: Retry a command the device asks us to retry
+Author: Alexander Graf <graf@amazon.com>
+
+The nitro_enclaves device may return -EAGAIN under rare circumstances,
+which asks the system to perform the command again. Handle it as gracefully
+as possible inside the kernel driver.
+
+Most commands finish almost instantly; give them a 40s timeout. But commands
+like free may indicate through -EAGAIN that they are still actively working
+on freeling a slot which can take significantly longer. Use 10 minutes for
+those.
+
+To ensure that user space still reacts to events during such long timeout
+periods, rework some of the locking ordering and use killable locks.
+
+With this patch applied, a launch or a release that runs into such a
+window waits for it to pass. When the device still asks for a retry once
+the time is up, the caller gets -EAGAIN.
+
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 28 +++++---
+ drivers/virt/nitro_enclaves/ne_pci_dev.c  | 83 ++++++++++++++++++++++-
+ 2 files changed, 101 insertions(+), 10 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 05/23] nitro_enclaves: Ignore the reply of a failed slot info command
+Author: Alexander Graf <graf@amazon.com>
+
+When the nitro_enclaves device fails a SLOT_INFO command,
+ne_event_work_handler() logs the failure and still compares the
+enclave's state against the reply, which then holds zero or the reply
+for the previous enclave. Zero is NE_STATE_INIT, so a running enclave is
+recorded as not started: its owner is woken for a state change that did
+not happen, and NE_ADD_VCPU, NE_SET_USER_MEMORY_REGION and
+NE_START_ENCLAVE become callable on it again.
+
+Skip the enclave when SLOT_INFO fails, so that it stays in
+NE_STATE_RUNNING and a later event can examine it.
+
+Fixes: e5d616d8bb50 ("nitro_enclaves: Handle out-of-band PCI device events")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_pci_dev.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 04/23] nitro_enclaves: Split freeing the slot from freeing the enclave
+Author: Alexander Graf <graf@amazon.com>
+
+Under rare circumstances, the nitro_enclaves device may turn down an
+ENCLAVE_STOP or SLOT_FREE command. In preparation to handle that case,
+split ne_enclave_release() into ne_enclave_free_slot() and
+ne_enclave_free().
+
+ne_enclave_free_slot() asks the device to stop the enclave and to free
+its slot. ne_enclave_free() drops the references on the memory region
+pages, puts the enclave's threads back into the NE CPU pool and frees
+the enclave. It only runs once the device has confirmed that it no
+longer owns what the enclave was given, which is the default behavior
+today.
+
+With the two apart, all donated Enclave resources like memory and CPUs
+can stay tracked as in-use when the device turns a command down, for as
+long as the device may still use them.
+
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 111 ++++++++++++++--------
+ 1 file changed, 74 insertions(+), 37 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 03/23] nitro_enclaves: Request write access to enclave memory regions
+Author: Alexander Graf <graf@amazon.com>
+
+NE_SET_USER_MEMORY_REGION takes its page references with
+get_user_pages_unlocked() and plain FOLL_GET, which only asks for read
+access. The Nitro Enclaves device then writes to those pages for as long
+as the enclave owns them. So we accept regions that the calling process
+cannot write itself, for example a PROT_READ mapping.
+
+Enclave memory has to be writable by the process that owns it, because
+the device writes it. Pass FOLL_WRITE as well, so that
+get_user_pages_unlocked() faults the pages in for writing and fails with
+-EFAULT when the mapping does not allow writes.
+
+User space can see this change: a region without write permission used
+to be accepted and now fails with -EFAULT. Callers that map enclave
+memory PROT_READ | PROT_WRITE, like
+samples/nitro_enclaves/ne_ioctl_sample.c, are not affected.
+
+Fixes: 7dc9d4309fdb ("nitro_enclaves: Add logic for setting an enclave memory region")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 02/23] nitro_enclaves: Release the reference on a rejected region page
+Author: Alexander Graf <graf@amazon.com>
+
+A process that passes ordinary anonymous memory to
+NE_SET_USER_MEMORY_REGION can leak one page reference each time the driver
+rejects it with NE_ERR_MEM_NOT_HUGE_PAGE. Any process with permission to open
+/dev/nitro_enclaves and create an enclave can repeat that, which may lead
+to situations where the system runs out of memory.
+
+The ioctl takes a reference on one page at a time and only counts it in
+ne_mem_region->nr_pages once that page has passed both of the checks
+that follow, ne_sanity_check_user_mem_region_page() and
+ne_merge_phys_contig_memory_regions(). The put_pages unwind walks
+[0, nr_pages), so it misses the page whose check just failed.
+
+Count the reference as soon as get_user_pages_unlocked() reports it, so
+that the unwind covers it.
+
+Fixes: 7dc9d4309fdb ("nitro_enclaves: Add logic for setting an enclave memory region")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 01/23] MAINTAINERS: Take over the Nitro Enclaves driver
+Author: Alexander Graf <graf@amazon.com>
+
+Alexandru Ciobotaru has moved on from Nitro Enclaves, so the driver needs
+a new maintainer. I take it over.
+
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ MAINTAINERS | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 00/23] nitro_enclaves: Fix enclave release, command retries and the CPU pool
+Author: Alexander Graf <graf@amazon.com>
+
+While working with AI on the nitro_enclaves driver, it stumbled over a few
+issues in the code. None of them are out of the ordinary, but they all fix
+legit corner cases that are better to have fixed upstream.
+
+While at it, I also realized that the MAINTAINERS file is outdated.
+Alexandru Ciobotaru no longer works on Nitro Enclaves. I'm taking over
+the maintainer role instead.
+
+Alex
+
+Changes in v2:
+
+  - Rebase onto v7.4-rc4+
+  - Move the MAINTAINERS update to the front
+  - New patch "nitro_enclaves: Request write access to enclave memory regions"
+    to require write permission when pinning an enclave's memory
+  - New patch "nitro_enclaves: Online and offline pool CPUs with no pool lock held"
+    so that no driver lock is held across CPU hotplug (Sashiko)
+  - New patch "nitro_enclaves: Free the CPU pool when driver registration fails"
+    so that a failed module init does not leave the pool CPUs offline (Sashiko)
+  - New patch "nitro_enclaves: Free the CPU pool that ne_exit() does not see"
+    for a module load that fails or an rmmod that races a ne_cpus write
+  - Add the Fixes: tag on the interrupt setup reorder (Sashiko)
+  - Clear a rejected boot-time ne_cpus value (Sashiko)
+  - Refuse a CPU list that does not fit the parameter buffer
+
+v1: https://lore.kernel.org/r/cover.1794300000.git.graf@amazon.com
+
+Alexander Graf (23):
+  MAINTAINERS: Take over the Nitro Enclaves driver
+  nitro_enclaves: Release the reference on a rejected region page
+  nitro_enclaves: Request write access to enclave memory regions
+  nitro_enclaves: Split freeing the slot from freeing the enclave
+  nitro_enclaves: Ignore the reply of a failed slot info command
+  nitro_enclaves: Retry a command the device asks us to retry
+  nitro_enclaves: Stop sending commands to a broken device
+  nitro_enclaves: Set up the device state before requesting its
+    interrupts
+  nitro_enclaves: Online and offline pool CPUs with no pool lock held
+  nitro_enclaves: Wait for file operations before unbinding the PCI
+    device
+  nitro_enclaves: Let the region tracking arrays fall back to vmalloc
+  nitro_enclaves: Do not return enclave threads to a replaced CPU pool
+  nitro_enclaves: Do not report a torn down CPU pool as set
+  nitro_enclaves: Keep the CPU pool when the new CPU list does not parse
+  nitro_enclaves: Put the CPU pool back when the new CPU list is refused
+  nitro_enclaves: Initialise the CPU pool mutex statically
+  nitro_enclaves: Free the CPU pool when driver registration fails
+  nitro_enclaves: Free the CPU pool that ne_exit() does not see
+  nitro_enclaves: Build the boot-time CPU pool once the CPUs are online
+  nitro_enclaves: Set up the CPU pool under the CPU hotplug read lock
+  nitro_enclaves: Let 32-bit processes use the ioctl interface
+  nitro_enclaves: Index CPU pool cores by sibling mask
+  nitro_enclaves: Time the wait for the device to turn off by the clock
+
+ MAINTAINERS                               |   2 +-
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 804 ++++++++++++++++------
+ drivers/virt/nitro_enclaves/ne_misc_dev.h |  24 +-
+ drivers/virt/nitro_enclaves/ne_pci_dev.c  | 236 ++++++-
+ drivers/virt/nitro_enclaves/ne_pci_dev.h  |   4 +
+ 5 files changed, 814 insertions(+), 256 deletions(-)
+
+----------------------------------------------------------------------
+
+[RFC PATCH 0/3] KVM: riscv: Reclaim unused G-stage page tables
+Author: Tan Chi <tanchi25@mails.ucas.ac.cn>
+
+The current G-stage unmap implementation retains unused page tables
+until the VM is destroyed.
+
+This series introduces a recursive page table walker, similar to the
+arm64 stage-2 page table walker, as a basis for reclaiming unused
+G-stage page tables.
+
+Different reclamation policies are used depending on the unmap context:
+
+- Memslot removal: reclaim fully covered page tables that are empty
+  after unmapping.
+- MMU notifier invalidation: reclaim fully covered page tables that
+  were already empty before unmapping.
+- I/O unmapping: keep the existing behavior, as the current use case
+  only unmaps individual IMSIC pages.
+
+A similar selective reclamation approach has been proposed for the
+x86 TDP MMU [1].
+
+Testing
+=======
+
+Tests were performed on a RISC-V KVM host running under QEMU TCG
+with 2 vCPUs and 2 GiB of memory.
+
+Performance
+-----------
+
+Each memslot_perf_test subtest was run in three interleaved
+baseline/patched pairs with the slot limit set to 32.
+
+The following table shows the mean time per iteration and the
+range of individual paired percentage changes.
+
+    Test                  Before       After    Change      Range
+    ----------------------------------------------------------------------
+    Map                 15.710 s    16.338 s    +4.00%   -2.32% to  +8.47%
+    Single-page unmap   11.664 s    12.006 s    +2.93%   -4.16% to  +8.04%
+    Chunked unmap       45.990 ms   45.299 ms   -1.50%   -2.37% to  -1.01%
+    Move active         15.414 ms   15.186 ms   -1.48%   -6.86% to  +1.50%
+    Move inactive       13.599 ms   12.688 ms   -6.70%  -12.57% to  -2.70%
+    RW                 169.537 s   172.291 s    +1.62%   -3.76% to  +5.73%
+
+Positive values indicate increased execution time. The RW subtest
+completed one iteration per run.
+
+Page table reclamation and the additional TLB synchronization
+required before freeing detached page tables introduce overhead
+that may affect performance in some workloads.
+
+Memory reclamation
+------------------
+
+With one 4 KiB mapping per 2 MiB of GPA space, memslot removal reduced
+G-stage page table memory usage from 2084 KiB to 32 KiB for a 1 GiB
+memslot, and from 16448 KiB to 32 KiB for an 8 GiB memslot.
+
+For a 1 GiB sparse mapping repeatedly invalidated and accessed again,
+the remaining page table memory usage was:
+
+    Hot region      Before       After    Reduction
+    ------------------------------------------------
+    10%            2084 KiB     240 KiB       88.5%
+    50%            2084 KiB    1060 KiB       49.1%
+    90%            2084 KiB    1876 KiB       10.0%
+
+Memory usage was measured with additional G-stage page table accounting.
+
+RFC notes
+------------------
+
+The mean single-page unmap time increased, although the results
+varied across runs. Obtaining consistent performance results under
+QEMU TCG has been difficult. I will try to address this issue in
+the next revision.
+
+To mitigate the single-page unmap overhead, the current implementation
+retains a separate leaf lookup path in kvm_riscv_gstage_unmap_range().
+Suggestions on reducing this overhead while sharing the recursive
+walker would be appreciated.
+
+Feedback on the reclamation policies and other aspects of the design
+is also very welcome.
+
+[1] https://lore.kernel.org/kvm/apVOV56MX4p4anIM@192.168.1.215/
+
+Tan Chi (3):
+  KVM: riscv: Introduce a recursive G-stage unmap walker
+  KVM: riscv: Reclaim G-stage page tables on memslot removal
+  KVM: riscv: Selectively reclaim G-stage page tables on invalidation
+
+ arch/riscv/include/asm/kvm_gstage.h |  14 ++-
+ arch/riscv/kvm/gstage.c             | 180 ++++++++++++++++++++++++----
+ arch/riscv/kvm/mmu.c                |   8 +-
+ 3 files changed, 174 insertions(+), 28 deletions(-)
+
+----------------------------------------------------------------------
+
+[RFC PATCH 3/3] KVM: riscv: Selectively reclaim G-stage page tables on invalidation
+Author: Tan Chi <tanchi25@mails.ucas.ac.cn>
+
+Unlike memslot removal, MMU notifier invalidation may be followed by
+accesses to the same guest physical addresses. Reclaiming page tables
+whenever they become empty may therefore lead to repeated allocation
+and freeing of page tables.
+
+However, retaining empty page tables also requires subsequent
+invalidations to traverse them even when there are no mappings left
+to remove.
+
+Introduce the EMPTY reclamation mode to reclaim fully covered page
+table subtrees that contain no leaf mappings before unmapping, while
+retaining page tables whose leaf mappings are removed by the current
+walk.
+
+Determine whether a page table can be reclaimed during the existing
+walk without an additional scan.
+
+A similar approach has been proposed for the x86 TDP MMU [1].
+
+To compare EMPTY and ALL, create a 1 GiB sparse mapping with one
+4 KiB mapping per 2 MiB of GPA space. Repeatedly invalidate the
+entire range and access only the hot region after each invalidation.
+
+The number of L0 page table allocations across six hot-region
+remappings was:
+
+    Hot region       EMPTY       ALL
+    --------------------------------
+    10%                  0       306
+    50%                  0      1530
+    90%                  0      2760
+
+Both policies achieved the same page table memory usage after
+hot-region remapping in these tests, but EMPTY avoided repeated
+allocation of hot page tables.
+
+[1] https://lore.kernel.org/kvm/apVOV56MX4p4anIM@192.168.1.215/
+
+Signed-off-by: Tan Chi <tanchi25@mails.ucas.ac.cn>
+---
+ arch/riscv/include/asm/kvm_gstage.h | 2 ++
+ arch/riscv/kvm/gstage.c             | 3 +++
+ arch/riscv/kvm/mmu.c                | 2 +-
+ 3 files changed, 6 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[RFC PATCH 1/3] KVM: riscv: Introduce a recursive G-stage unmap walker
+Author: Tan Chi <tanchi25@mails.ucas.ac.cn>
+
+To support subsequent page table reclamation, introduce a recursive
+G-stage page table walker, similar to the arm64 stage-2 page table
+walker. Walk adjacent PTEs directly within each page table instead
+of repeatedly walking from the root.
+
+Initial tests with memslot_perf_test under QEMU TCG showed a 6-10%
+increase in single-page unmap time with the recursive walker.
+Retaining the existing leaf lookup path in preliminary tests brought
+the unmap time close to the baseline. Since single-page unmapping
+does not benefit from walking adjacent PTEs, handle it separately
+and move the recursive walk into a separate function.
+
+Unwind the recursive walk before dropping mmu_lock for rescheduling,
+as page table pointers may become invalid while the lock is released.
+Resume the walk from the updated address after reacquiring the lock.
+
+Signed-off-by: Tan Chi <tanchi25@mails.ucas.ac.cn>
+---
+ arch/riscv/kvm/gstage.c | 119 ++++++++++++++++++++++++++++++++--------
+ 1 file changed, 95 insertions(+), 24 deletions(-)
+
+----------------------------------------------------------------------
+
+[RFC PATCH 2/3] KVM: riscv: Reclaim G-stage page tables on memslot removal
+Author: Tan Chi <tanchi25@mails.ucas.ac.cn>
+
+G-stage unmapping clears leaf PTEs but retains the underlying page
+tables until the VM is destroyed, leaving unused page tables allocated
+even after memslot removal.
+
+Extend the recursive unmap walker to detach fully covered page tables
+that are empty after unmapping. Collect detached page tables in a list,
+invalidate cached non-leaf PTEs and defer freeing the tables through RCU.
+
+Introduce the NONE and ALL reclamation modes and enable reclamation
+for memslot removal.
+
+Keep reclamation disabled for I/O unmapping, which currently only
+unmaps individual IMSIC pages and does not cover an entire page table.
+Leave MMU notifier invalidation unchanged for now.
+
+Signed-off-by: Tan Chi <tanchi25@mails.ucas.ac.cn>
+---
+ arch/riscv/include/asm/kvm_gstage.h | 12 ++++-
+ arch/riscv/kvm/gstage.c             | 78 +++++++++++++++++++++++++----
+ arch/riscv/kvm/mmu.c                |  8 +--
+ 3 files changed, 84 insertions(+), 14 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: SVM: Replace stale references to svm_ir_list_add in comments
+Author: John Ho <jckmail23@gmail.com>
+
+Replace stale references to svm_ir_list_add() with avic_pi_update_irte().
+
+Commit c3d591c91f9c99a35f8cf80d28ea689214a1acf3 ("KVM: SVM: Take and
+hold ir_list_lock across IRTE updates in IOMMU") removed and folded
+svm_ir_list_add() into avic_pi_update_irte(). As such,
+svm_ir_list_add(), referenced by the changed comments, no longer exists
+as a function. Its functionality, including usage of ir_list_lock to
+ensure up-to-date entry information, is mirrored in avic_pi_update_irte().
+
+Based on kvm-x86/next branch.
+
+Signed-off-by: John Ho <jckmail23@gmail.com>
+---
+ arch/x86/kvm/svm/avic.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH net v2] vhost/vsock: annotate lockless accesses to guest_cid
+Author: Nguyen Dinh Phi <phind.uet@gmail.com>
+
+vhost_vsock.guest_cid is written by vhost_vsock_set_cid() under
+vhost_vsock_mutex, but it is also read without that mutex in
+vhost_vsock_handle_tx_kick(), and vhost_vsock_get().
+
+KCSAN will report data-race if we issue VHOST_VSOCK_SET_GUEST_CID
+ioctl while the device has TX traffic. For example:
+
+  write to 0xffff88810f1596ac of 4 bytes by task 7914 on cpu 1:
+   vhost_vsock_dev_ioctl+0x25f/0x720
+   __x64_sys_ioctl+0xc2/0x110
+   x64_sys_call+0x299/0x20a0
+   do_syscall_64+0xc9/0x510
+   entry_SYSCALL_64_after_hwframe+0x76/0x7e
+
+  read to 0xffff88810f1596ac of 4 bytes by task 7910 on cpu 3:
+   vhost_vsock_handle_tx_kick+0x41b/0x740
+   vhost_run_work_list+0x97/0xc0
+   vhost_task_fn+0x98/0x1f0
+   ret_from_fork+0x2e2/0x3c0
+   ret_from_fork_asm+0x1a/0x30
+
+  value changed: 0x0000004d -> 0x00000032
+
+This is a concurrent data race under the Linux kernel memory model, as
+guest_cid can change while lockless readers access it. It does not cause
+incorrect behavior, though: each reader loads the CID once and works
+safely with either the old or the new value, making the outcome
+equivalent to the read occurring just before or just after the ioctl.
+
+Annotate the store with WRITE_ONCE() and the two lockless loads with
+READ_ONCE(). This also guards against compiler re-fetching or tearing 
+if the surrounding code is refactored in the future. 
+
+Fixes: 433fc58e6bf2 ("VSOCK: Introduce vhost_vsock.ko")
+Signed-off-by: Nguyen Dinh Phi <phind.uet@gmail.com>
+---
+Changes in v2:
+- Document that READ_ONCE()/WRITE_ONCE() are preferred over data_race()
+  to guard against problems if the code is refactored.
+- Add a comment at the store in vhost_vsock_set_cid().
+v1: https://lore.kernel.org/netdev/20261117164916.2332953-1-phind.uet@gmail.com/
+
+ drivers/vhost/vsock.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From ef383e4115 to 6b58f75bc6
+KVM mailing list update from ef383e4115 to 6b58f75bc6
+
+Top 15 contributor Email domains (Based on Email Body)
+
+
+Top 15 contributors (Based on Email Body)
+
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
