@@ -1,0 +1,2342 @@
+
+On /root/mail/repo:
+From cc248a0d34 to 39056106d7
+KVM mailing list update from cc248a0d34 to 39056106d7
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     20 arm.com
+     13 kernel.org
+     11 amd.com
+     10 pereq.eu
+      9 meta.com
+      5 nvidia.com
+      5 gmail.com
+      1 std.uestc.edu.cn
+      1 oss.qualcomm.com
+      1 mails.ucas.ac.cn
+      1 linux.intel.com
+      1 linux.ibm.com
+      1 kylinsec.com.cn
+      1 kylinos.cn
+      1 isoftstone.com
+
+Top 15 contributors (Based on Email Body)
+
+     13  "David Hildenbrand (Arm)" <david@kernel.org>
+     10  Dan Carpenter <dan@pereq.eu>
+      9  Bobby Eshleman <bobbyeshleman@meta.com>
+      8  Steven Price <steven.price@arm.com>
+      7  Yeoreum Yun <yeoreum.yun@arm.com>
+      7  Sairaj Kodilkar <sarunkod@amd.com>
+      5  Jason Gunthorpe <jgg@nvidia.com>
+      4  Suzuki K Poulose <suzuki.poulose@arm.com>
+      4  Ashish Kalra <ashish.kalra@amd.com>
+      3  Mika Tammi <mikatammi@gmail.com>
+      2  Zihui Guo <youzih27@gmail.com>
+      1  Tan Chi <tanchi25@mails.ucas.ac.cn>
+      1  Ryan Roberts <ryan.roberts@arm.com>
+      1  Qiang Liu <liuqiang@kylinos.cn>
+      1  Ian Rogers <irogers@google.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  RISC-V: KVM: Redirect software-check exceptions without henvcfg.LPE/SSE
+[PATCH] RISC-V: KVM: Redirect software-check exceptions without henvcfg.LPE/SSE
+Author: Zihui Guo <youzih27@gmail.com>
+
+Landing pads for VU-mode are enabled by the guest's senvcfg.LPE.
+henvcfg.LPE and henvcfg.SSE only cover VS-mode, yet KVM redirects
+software-check exceptions to the guest only when one of them is set.
+When a guest enables landing pads for its processes but not for its
+kernel, which a Linux guest does on a vCPU with Zicfilp but without
+Zicfiss, hedeleg does not delegate the exception, a landing-pad
+violation in any guest process is taken in HS-mode, the
+EXC_SOFTWARE_CHECK case leaves ret at -EFAULT, and KVM_RUN fails. An
+unprivileged process in the guest can thus stop the whole VM.
+
+kvm_riscv_vcpu_trap_redirect() has the same condition on forwarding
+SPELP, so a trap redirected from VU-mode loses the ELP state of such a
+guest.
+
+Redirect software-check exceptions from the guest unconditionally and
+always forward SPELP. Without Zicfilp, SPELP reads as zero.
+
+Fixes: 864260d71d82 ("RISC-V: KVM: Handle software-check exits for VCPU")
+Signed-off-by: Zihui Guo <youzih27@gmail.com>
+---
+Tested in a nested setup: QEMU 11.1.91 (virt, aia=aplic-imsic, cpu max
+with zicfilp=true, zicfiss=false) as the machine, this tree as the L1
+host with KVM, kvmtool, and the same kernel as the guest. Without
+Zicfiss the guest enables landing pads only for its processes. A guest
+process enables them with prctl(PR_SET_CFI) and jumps through a6 to a
+target that is not an lpad.
+
+Before, KVM_RUN fails and kvmtool exits:
+
+  kvm [66]: VCPU exit error -14
+  kvm [66]: SEPC=0x1075c SSTATUS=0x8000000200806620 HSTATUS=0x200201080
+  kvm [66]: SCAUSE=0x12 STVAL=0x2 HTVAL=0x0 HTINST=0x0
+
+After, the guest kernel gets the exception, the process is killed with
+SIGSEGV (si_code SEGV_CPERR), and the VM keeps running.
+
+The SPELP part is not covered by this test. Not tested on hardware; the
+test program is available on request.
+
+Assisted-by: Claude:claude-opus-5-5
+
+ arch/riscv/kvm/vcpu_exit.c | 17 +++++++++--------
+ 1 file changed, 9 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  RISC-V: KVM: Do not emulate CSR accesses from VU-mode as VS-mode
+[PATCH] RISC-V: KVM: Do not emulate CSR accesses from VU-mode as VS-mode
+Author: Zihui Guo <youzih27@gmail.com>
+
+A virtual-instruction trap taken from VU-mode is emulated as if it had
+come from VS-mode. kvm_riscv_vcpu_exit() only checks hstatus.SPV, and
+the CSR emulation never looks at hstatus.SPVP. Two groups of emulated
+CSRs are reachable from a guest process this way:
+
+ - sireg and stopei. "csrrw x0, stopei, x0" in guest user mode claims
+   and drops the top pending guest external interrupt, and sireg reads
+   or writes whichever IMSIC or iprio register the guest kernel last
+   selected in siselect.
+
+ - cycle, instret and hpmcounter*. hcounteren only has TM set, so these
+   always trap, and a guest process gets a counter value even when the
+   guest kernel has cleared the bit in scounteren.
+
+Both accesses are illegal in U-mode, and the privileged spec says that
+a hypervisor not emulating the trapping instruction should convert the
+virtual-instruction trap into an illegal-instruction exception for the
+guest. Do that for accesses from VU-mode to CSRs that are not
+user-level, and to counters that the guest's scounteren does not
+enable.
+
+Fixes: a9ac6c37521f ("RISC-V: KVM: Implement trap & emulate for hpmcounters")
+Fixes: 2f4d58f7635a ("RISC-V: KVM: Virtualize per-HART AIA CSRs")
+Signed-off-by: Zihui Guo <youzih27@gmail.com>
+---
+Tested in a nested setup: QEMU 11.1.91 (virt, aia=aplic-imsic, cpu max)
+as the machine, this tree as the L1 host with KVM, kvmtool, and the same
+kernel as the guest. A static program in the guest, run as a normal
+process with kernel.perf_user_access=0:
+
+                                       before          after
+  csrr cycle   (cycles event open)     counter value   SIGILL
+  csrr instret (instructions event)    counter value   SIGILL
+  csrr sireg                           0x0, no trap    SIGILL
+  csrr stopei                          0x0, no trap    SIGILL
+
+Without an open perf event, cycle and instret already gave SIGILL before
+the patch because KVM had no counter to read. stopei was only read, so no
+interrupt was claimed by the test. Not tested on hardware; the test
+program is available on request.
+
+WFI and WRS from VU-mode have the same problem. "RISC-V: KVM: Redirect
+nested WFI and WRS traps" in the nested series already handles them, so
+they are left out here.
+
+Assisted-by: Claude:claude-opus-5-5
+
+ arch/riscv/kvm/vcpu_insn.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: Fix kvm_range_has_memory_attributes() for a zero mask
+[PATCH] KVM: Fix kvm_range_has_memory_attributes() for a zero mask
+Author: liuqiangneo <liuqiangneo@163.com>
+
+
+When asked whether a range has no attributes (attrs == 0), the loop uses
+xas_next_entry(), which skips holes and may land past the current index.
+Only perform the index check for attrs != 0, where it guards against a
+missing entry.
+
+No current caller passes a zero mask: both pass ~0.  This is a latent API
+bug; fix it so the helper behaves consistently for all mask values.
+
+Fixes: 277d3623d99a ("KVM: Don't treat reserved xarray entries as having memory attributes")
+Signed-off-by: Qiang Liu <liuqiang@kylinos.cn>
+---
+ virt/kvm/kvm_main.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  vsock: assign the guest vsock device to a
+[PATCH net-next v8 0/7] vsock: assign the guest vsock device to a
+Author: Bobby Eshleman <bobbyeshleman@meta.com>
+
+vsock network namespaces let a host put each VM in a namespace of its
+own. A guest has no equivalent yet. It has a single G2H device that
+cannot be assigned to a network namespace.
+
+This series lets a guest move that device into a network namespace. A
+new generic netlink family, "vsock", supports the command
+VSOCK_CMD_DEV_NETNS_SET which assigns the device to the namespace given
+by fd or PID, or else to the namespace the request was sent from. The
+namespace's existing ns_mode then decides who may use it: a "global"
+namespace shares the device with every other global namespace, and a
+"local" namespace keeps the host connection to itself. The device starts
+out in the initial namespace, so until the command is issued global
+namespaces see no change, and local namespaces still cannot use it.
+There is no explicit unassign as assigning the device back to the
+initial namespace is equivalent.
+
+The command requires CAP_NET_ADMIN in the initial user namespace, so
+that an unprivileged user namespace cannot claim the device.
+
+Connections that can no longer reach the device after a move are reset,
+so that a namespace which has lost access cannot keep using a socket it
+opened while it still had access. They are reset the same way as when
+the device is removed, so to the old namespace a move looks like an
+unplug. The assignment holds a reference on the namespace, so deleting
+that namespace does not move the device; only another assignment does.
+
+Because a move looks like an unplug, swept sockets share two known
+issues with unplug and replug: connect() can fail with ECONNRESET and
+leave the socket SS_CONNECTED, and shutdown() and credit updates can
+still be sent once the device is reachable again. These will be
+addressed in a separate series.
+
+A socket swept while connect() sleeps hits the same connect() vs reset
+race as on unplug, which is fixed separately in net. This series builds
+and applies without it:
+https://lore.kernel.org/all/20261117-vsock-connect-close-v2-1-db5388323770@meta.com/
+
+Transports opt in through a new netns_assign_allow flag. Only
+virtio-vsock sets it here, because it is the only guest transport
+that I am able to test against.
+
+Based off of Stefano's original series:
+https://lore.kernel.org/all/20200116172428.311437-1-sgarzare@redhat.com/
+
+Suggested-by: Stefano Garzarella <sgarzare@redhat.com>
+Link: https://lore.kernel.org/all/20200427142518.uwssa6dtasrp3bfc@steredhat/
+Signed-off-by: Bobby Eshleman <bobbyeshleman@meta.com>
+---
+Changes in v8:
+- When the device moves to a netns that can no longer reach it, model
+  the behavior after a device unplug instead of a peer RST. This
+  simplifies the code by reusing vsock_for_each_connected_socket() and
+  dropping the lock_sock() sweep, vsock_g2h_assign_mutex and the
+  SOCK_DONE/peer_shutdown/TCP_CLOSING juggling
+- Drop cancel_pkt() of swept sockets, so purged skbs no longer leave
+  vvs->bytes_unsent elevated (Sashiko)
+- Swept sockets now behave as after an unplug: recv() returns -ENOTCONN
+  rather than EOF, and SIOCINQ may report bytes that recv() can no longer
+  read (fixing that requires recvmsg() to drain regardless of socket
+  state)
+- Fix stale comments
+- Rebased to latest net-next, the tap netns fix is now merged
+- Link to v7: https://lore.kernel.org/r/20261117-vsock-guest-ns-v7-0-7e522ea9dd9b@meta.com
+
+Changes in v7:
+- Post the tap netns fix separately to net:
+  https://lore.kernel.org/all/20261116-vsock-tap-net-v1-1-7e24f45adad3@meta.com/
+- Post the connect() fix separately to net:
+  https://lore.kernel.org/all/20261117-vsock-connect-close-v2-1-db5388323770@meta.com/
+- Keep swept sockets in the connected table (Sashiko). Reproduced with
+  an ad-hoc Python test, not included as it isn't realy mergeable
+- Reply to VSOCK_CMD_DEV_NETNS_SET now that the return is meaningful (Sashiko)
+- Fail CID 2 with ENETUNREACH when the g2h device is in another netns,
+  instead of falling back to loopback
+- Cancel queued packets of reset swept sockets to avoid driving a bunch
+  of pkts into the tap device that never actually get sent
+- Keep swept sockets readable until drained, so that the behavior is the same
+  as for sockets that are actually reset by a peer (and so that SIOCINQ
+  doesn't report bytes that are never readable)
+- Fix stale docs and comments
+- Link to v6: https://lore.kernel.org/r/20261113-vsock-guest-ns-v6-0-3737ce4673c0@meta.com
+
+Changes in v6:
+- New patch 1: move vsock_connect_close() out of the netlink patch, since
+  it also fixes connect() vs transport reset races (Michal)
+- Set swept sockets to TCP_CLOSING instead of TCP_CLOSE, as a peer RST
+  does: they were established, and vsock_connect() handles TCP_CLOSING
+  as such rather than as a failed connect (Sashiko)
+- Accept netns-fd and netns-pid attributes in VSOCK_CMD_DEV_NETNS_SET to
+  name the target namespace, and test the netns-pid one (Stephen)
+- Check reachability in virtio_transport_send_pkt_info() instead of
+  virtio_transport_send_pkt(), so RSTs from
+  virtio_transport_reset_no_sock() reach the host after an assign
+  (Paolo, Sashiko)
+- Revert the v5 change that sent the recv_listen()/recv_connecting()
+  RSTs to the netns the packet arrived on; sock_net(sk) works again now
+  that those RSTs skip the check
+- Export vsock_g2h_reachable_sk() for virtio_transport_send_pkt_info()
+- Rewrite the commit message of the virtio patch (Paolo)
+- Require setpriv only for the two privilege tests, not every ns_guest_
+  test (Sashiko)
+- Link to v5: https://lore.kernel.org/r/20261103-vsock-guest-ns-v5-0-48179b9b66b8@meta.com
+
+Changes in v5:
+- Rename the uapi header to linux/vsock_netlink.h (Stefano)
+- Drop the VSOCK_CMD_DEV_NETNS_SET reply and rely on the netlink ack
+  (Stefano)
+- Keep vsock_register_mutex static, export vsock_cid_lock() and
+  vsock_cid_unlock() for vhost_vsock_set_cid() instead (Stefano)
+- Replace vsock_g2h_next_unreachable() with a generic
+  vsock_next_connected_socket() next to vsock_for_each_connected_socket(),
+  which cannot be reused because the sweep takes lock_sock() (Stefano)
+- Use rcu_dereference_protected() in vsock_nl_dev_netns_fill(), drop the
+  RCU read lock and allocate the nsid with GFP_KERNEL (Stefano)
+- Point to the vsock_g2h_assign_mutex comment for the lock ordering in
+  vsock_g2h_net_assign() (Stefano)
+- Reverse xmas tree in vsock_dev_do_ioctl() (Stefano)
+- Set SOCK_DONE and peer_shutdown on swept sockets, so recv() returns EOF
+  and send() fails with -EPIPE/-ECONNRESET instead of -ENOTCONN (Sashiko)
+- Only move sock->state back to SS_UNCONNECTED in vsock_connect() if it is
+  still SS_CONNECTING, via the new vsock_connect_close(), so a socket
+  swept while connect() sleeps cannot be connect()ed again and have
+  vsk->trans freed under in-flight skbs (Michal)
+- Send the RSTs in virtio_transport_recv_listen() and
+  virtio_transport_recv_connecting() to the netns the packet arrived on,
+  not the socket's: after an assign the socket's netns may no longer
+  reach the device, so the RST would be dropped by the reachability
+  check this patch adds to virtio_transport_send_pkt() (Stefano, Sashiko)
+- Pick up Stefano's RoBs on patches 2 and 3
+- Link to v4: https://lore.kernel.org/r/20261020-vsock-guest-ns-v4-0-047527cfccfc@meta.com
+
+Changes in v4:
+- All Sashiko fixes (see individual patch change lists)
+- Link to v3: https://lore.kernel.org/r/20261012-vsock-guest-ns-v3-0-b32447c66b23@meta.com
+
+Changes in v3:
+- Lots of fixes for race conditions found by local and upstream Sashiko.
+  Sorry for the delayed reposting, it took significant time to track
+  down and confirm that these were real issues, and come up with a
+  decent solution for each...
+- Pin the assigned netns instead of returning the device to init_net
+  when it is deleted, and refuse an assign that would make the device's
+  CID collide with a nested H2G vhost-vsock with the same CID
+- Drop the idea of sending RST to the peer from the reset sweep. Sending
+  a RST required a lock_sock, which can't be acquired underneath the
+  vsock_table_lock.  Splitting into two phases of locking opened up new
+  races, I couldn't find a solution I was really happy with. Probably
+  not worth the complexity
+- New prep patch passing the netns to ->has_remote_cid(), which is used
+  in a later patch in the series for avoid CID collisions between nested
+  H2G guests and the G2H device
+- Various fixes (see individual patch change lists for more details)
+- Link to v2: https://lore.kernel.org/r/20260921-vsock-guest-ns-v2-0-693bd78fde9e@meta.com
+
+Changes in v2:
+- Replace the IOCTL_VM_SOCKETS_ASSIGN_G2H_NETNS ioctl with the "vsock"
+  genl family and VSOCK_CMD_DEV_NETNS_SET
+- RST the peer from the reset sweep, v1 only set TCP_CLOSE locally, so
+  the peer waited on a connection the guest had abandoned (Stefano)
+- Drop the vsock_assign_g2h_netns helper patch, the tests use ynl cli.py
+- Note why only virtio-vsock opts in (Stefano)
+- Add a getter to the uAPI
+- Various fixes (see individual patch change list for more details)
+- Link to v1: https://lore.kernel.org/r/20260902-vsock-guest-ns-v1-0-9995383e9a8b@meta.com
+
+---
+Bobby Eshleman (7):
+      vsock: constify the transport in vsock_for_each_connected_socket()
+      vsock: rename the vsock pernet operations
+      vsock: pass the netns to ->has_remote_cid()
+      vsock: add a netlink command to assign the g2h device to a netns
+      vsock/virtio: support guest device network namespace
+      selftests/vsock: test the guest vsock device network namespace
+      selftests/vsock: test the netns assign privilege checks
+
+ Documentation/admin-guide/sysctl/net.rst |  40 ++
+ Documentation/netlink/specs/vsock.yaml   |  95 +++++
+ MAINTAINERS                              |   2 +
+ drivers/vhost/vsock.c                    |  23 +-
+ include/net/af_vsock.h                   |  20 +-
+ include/uapi/linux/vsock_netlink.h       |  30 ++
+ net/vmw_vsock/Makefile                   |   2 +-
+ net/vmw_vsock/af_vsock.c                 | 489 +++++++++++++++++++++++--
+ net/vmw_vsock/virtio_transport.c         |  32 +-
+ net/vmw_vsock/virtio_transport_common.c  |  37 +-
+ net/vmw_vsock/vsock_nl_gen.c             |  44 +++
+ net/vmw_vsock/vsock_nl_gen.h             |  20 +
+ tools/net/ynl/Makefile.deps              |   1 +
+ tools/testing/selftests/vsock/Makefile   |   5 +
+ tools/testing/selftests/vsock/config     |   1 +
+ tools/testing/selftests/vsock/vmtest.sh  | 611 ++++++++++++++++++++++++++++++-
+ 16 files changed, 1384 insertions(+), 68 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vsock: constify the transport in
+[PATCH net-next v8 1/7] vsock: constify the transport in
+Author: Bobby Eshleman <bobbyeshleman@meta.com>
+
+Allow const transports to be passed too. The function only compares the
+pointer against vsk->transport, which is itself const, and never writes
+through it.
+
+No functional change.
+
+Reviewed-by: Stefano Garzarella <sgarzare@redhat.com>
+Signed-off-by: Bobby Eshleman <bobbyeshleman@meta.com>
+---
+ include/net/af_vsock.h   | 2 +-
+ net/vmw_vsock/af_vsock.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  attestation: Start the new subsystem using tsm_report and mr
+[PATCH tsm 1/4] attestation: Start the new subsystem using tsm_report and mr
+Author: Jason Gunthorpe <jgg@nvidia.com>
+
+Create a basic starting point for drivers/attestation by moving the
+tsm_report and tsm_mr core code into drivers/attestation and revising the
+Documentation.
+
+The attestation subsystem is intended to support drivers for all Roots of
+Trust (ROTs), both local to the CPU and on-device ROTs accessed through
+SPDM. A well-known example of a ROT is a Trusted Platform Module, though
+many different specifications for much simpler ROTs now exist.
+
+In general, a ROT is a HW device that securely holds a private key, can
+generate signed evidence reflecting its current state, and often includes
+a measurement register system to create a tamper-proof log signed by its
+private key. Sophisticated ROTs may also provide functions like sealing.
+
+ROTs have become a significant security technology in the server space.
+They are used to ensure the supply chain has not been tampered with and
+to confirm directly that devices are running the expected, untampered
+firmware and software.
+
+tsm_report and tsm_mr each implement half of a ROT. tsm_mr allows
+manipulating the measurement registers that tsm_report produces signed
+evidence over. As things are restructured there will be one driver for
+the ROT, and the two uAPIs of report and mr will continue forward using
+that single driver.
+
+Ultimately the subsystem should encompass at least the following devices:
+ * A simplified TPM interface for quote and PCR extend
+ * AMD CC VM signed reports
+ * ARM CCA VM signed reports and REM measurement registers
+ * ARM FIRME bare metal signed reports
+ * Caliptra open source ROT
+ * Intel TDX CC VM signed reports and RTMR measurement registers
+ * SPDM protocol over PCIe DOE and other transports in bare metal
+ * "SPDM" evidence inside a CC guest using a TDISP device
+
+Signed-off-by: Jason Gunthorpe <jgg@nvidia.com>
+---
+ .../sysfs-devices-virtual-misc-tdx_guest      |  2 +-
+ Documentation/driver-api/attestation.rst      | 36 +++++++++++++++++++
+ Documentation/driver-api/coco/index.rst       | 10 ------
+ .../driver-api/coco/measurement-registers.rst | 12 -------
+ Documentation/driver-api/index.rst            |  2 +-
+ MAINTAINERS                                   |  4 +--
+ drivers/Kconfig                               |  2 ++
+ drivers/Makefile                              |  2 ++
+ drivers/attestation/Kconfig                   | 17 +++++++++
+ drivers/attestation/Makefile                  |  5 +++
+ .../{virt/coco/guest => attestation}/tsm-mr.c |  0
+ .../report.c => attestation/tsm-report.c}     |  0
+ drivers/virt/coco/Kconfig                     |  2 --
+ drivers/virt/coco/Makefile                    |  1 -
+ drivers/virt/coco/arm-cca-guest/Kconfig       |  2 +-
+ drivers/virt/coco/guest/Kconfig               | 16 ---------
+ drivers/virt/coco/guest/Makefile              |  4 ---
+ drivers/virt/coco/sev-guest/Kconfig           |  2 +-
+ drivers/virt/coco/tdx-guest/Kconfig           |  3 +-
+ samples/Kconfig                               |  3 +-
+ 20 files changed, 70 insertions(+), 55 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  Start building drivers/attestation
+[PATCH tsm 0/4] Start building drivers/attestation
+Author: Jason Gunthorpe <jgg@nvidia.com>
+
+Move tsm_report and tsm_mr, along with all their drivers, into
+drivers/attestation. There are no functional changes, but some modules
+are renamed to consistent attestation_* names.
+
+This largely just moves drivers/virt/coco/* stuff to drivers/attestation
+and makes some adjustments to have per-arch subdirectories to hold all the
+stuff. virt/coco was OK when this was only going to be used inside
+confidential VMs, but with the new coming needs for bare metal and host
+support under the same umbrella it isn't a good place to build an entire
+subsystem.
+
+The attestation subsystem is intended to support drivers for all Roots of
+Trust (ROTs), both local to the CPU and on-device ROTs accessed through
+SPDM. A well-known example of a ROT is a Trusted Platform Module, though
+many different specifications for much simpler ROTs now exist.
+
+The existing drivers are all for the ROTs integrated into confidential
+VMs. AMD, Intel and ARM each have an attestation ROT linked to their
+respective implementations.
+
+A following set of drivers, like ARM FIRME, will start to bring in non-TPM
+ROTs on bare metal systems. The kernel SPDM implementation will also live
+here and use the upcoming enhanced uAPI.
+
+Eventually we hope to provide a kernel multiplexer so that in-kernel
+users, like IMA, can access any attestation measurement register instead
+of being hardwired to use only the TPM.
+
+Several reorganization and cleanup passes will be needed after this to
+turn it into a well-formed subsystem.
+
+Jason Gunthorpe (4):
+  attestation: Start the new subsystem using tsm_report and mr
+  attestation: Move the ARM Realm Token tsm_report driver
+  attestation: Move Intel TDX Guest tsm_report and mr driver
+  attestation: Move AMD SEV Guest tsm_report driver
+
+ .../sysfs-devices-virtual-misc-tdx_guest      |  2 +-
+ Documentation/driver-api/attestation.rst      | 36 +++++++++++++++++++
+ Documentation/driver-api/coco/index.rst       | 10 ------
+ .../driver-api/coco/measurement-registers.rst | 12 -------
+ Documentation/driver-api/index.rst            |  2 +-
+ MAINTAINERS                                   |  5 ++-
+ arch/x86/coco/tdx/tdx.c                       |  8 ++---
+ drivers/Kconfig                               |  2 ++
+ drivers/Makefile                              |  2 ++
+ drivers/attestation/Kconfig                   | 23 ++++++++++++
+ drivers/attestation/Makefile                  |  9 +++++
+ drivers/attestation/amd/Kconfig               | 15 ++++++++
+ drivers/attestation/amd/Makefile              |  4 +++
+ .../sev-guest => attestation/amd}/sev-guest.c |  2 +-
+ drivers/attestation/arm/Kconfig               | 12 +++++++
+ drivers/attestation/arm/Makefile              |  4 +++
+ .../main.c => attestation/arm/cca-guest.c}    |  2 +-
+ drivers/attestation/intel/Kconfig             | 13 +++++++
+ drivers/attestation/intel/Makefile            |  4 +++
+ .../intel}/tdx-guest.c                        |  4 +--
+ .../{virt/coco/guest => attestation}/tsm-mr.c |  0
+ .../report.c => attestation/tsm-report.c}     |  0
+ drivers/virt/coco/Kconfig                     |  8 -----
+ drivers/virt/coco/Makefile                    |  4 ---
+ drivers/virt/coco/arm-cca-guest/Kconfig       | 11 ------
+ drivers/virt/coco/arm-cca-guest/Makefile      |  4 ---
+ drivers/virt/coco/guest/Kconfig               | 16 ---------
+ drivers/virt/coco/guest/Makefile              |  4 ---
+ drivers/virt/coco/sev-guest/Kconfig           | 13 -------
+ drivers/virt/coco/sev-guest/Makefile          |  2 --
+ drivers/virt/coco/tdx-guest/Kconfig           | 12 -------
+ drivers/virt/coco/tdx-guest/Makefile          |  2 --
+ samples/Kconfig                               |  3 +-
+ tools/testing/selftests/tdx/config            |  2 +-
+ 34 files changed, 138 insertions(+), 114 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/cdx: Fix missing detach_ioas op
+[PATCH] vfio/cdx: Fix missing detach_ioas op
+Author: Ian Rogers <irogers@google.com>
+
+vfio_cdx_ops sets bind_iommufd, unbind_iommufd, and attach_ioas to the
+vfio_iommufd_physical_* helpers, but omits detach_ioas. Both
+vfio_df_ioctl_detach_pt() and the error path in
+vfio_df_ioctl_attach_pt() invoke device->ops->detach_ioas(device)
+unconditionally, causing a NULL pointer dereference if an IOAS is
+detached on a VFIO CDX cdev.
+
+Add the missing vfio_iommufd_physical_detach_ioas callback, found with
+Clang's require_explicit_initialization attribute.
+
+Fixes: 234489ac5613 ("vfio/cdx: add support for CDX bus")
+Signed-off-by: Ian Rogers <irogers@google.com>
+---
+Note: Found using Clang's require_explicit_initialization attribute;
+an AI coding assistant helped audit call sites, verify Fixes commits,
+and draft the changelog.
+
+ drivers/vfio/cdx/main.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+----------------------------------------------------------------------
+
+New:  x86/sev: Scan each core's own RMPOPT window
+[PATCH v2 1/2] x86/sev: Scan each core's own RMPOPT window
+Author: Ashish Kalra <Ashish.Kalra@amd.com>
+
+
+rmpopt_scan_range() walked a single global [rmpopt_pa_start, rmpopt_pa_end]
+range, which is only correct while every core shares one window.  Read the
+executing core's own RMPOPT_BASE instead and walk only that window, so each
+core optimizes the window its own RMPOPT_BASE points at.
+
+The window is described entirely by the RMPOPT_BASE MSR: RMPOPT_BASE_ADDR
+(bits 51:30) is the 1 GB-aligned base and RMPOPT_TABLE_SIZE (bits 22:1) is
+the window size in GB.  Walk [base, base + size), clamped to the top of
+populated memory.
+
+Signed-off-by: Ashish Kalra <ashish.kalra@amd.com>
+---
+ arch/x86/include/asm/msr-index.h |  2 ++
+ arch/x86/virt/svm/sev.c          | 29 +++++++++++++++--------------
+ 2 files changed, 17 insertions(+), 14 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  x86/sev: Per-node RMPOPT windows for >2TB systems
+[PATCH v2 0/2] x86/sev: Per-node RMPOPT windows for >2TB systems
+Author: Ashish Kalra <Ashish.Kalra@amd.com>
+
+
+RMPOPT_BASE is a per-core MSR whose optimization window covers at most 2 TB
+of physical address space from its base.  The merged RMPOPT series programs
+every core with the same base (start of RAM), so on a machine with more
+than 2 TB of RAM only the first 2 TB is ever RMP-check-skipped; everything
+above 2 TB pays full RMP checks for the life of the system.
+
+This series extends the optimization across all of physical memory on >2 TB
+systems by giving each NUMA node's cores a 2 TB window placed over that
+node's own local memory.  A core overwhelmingly accesses its local node's
+RAM, so spending each node's 2 TB budget on that memory puts the
+optimization where the accesses land; whole-machine coverage is the union
+of the per-node windows.  The <=2 TB case is unchanged: the window search
+returns start-of-RAM for every node, so all cores share one window.
+
+  Patch 1 generalizes the optimization scan to read each core's own
+    RMPOPT_BASE (base and window size straight from the MSR) and walk only
+    that window.  No behavioral change while every core shares one window.
+  Patch 2 adds the per-node window selection and programming, and warms
+    every window before the interrupts-disabled fan-out.
+
+HW-validated on a ~3 TB 2-socket NPS2 box: every node optimizes its own
+local memory and all populated memory is covered.
+
+v2:
+ - Classify each 1 GB region by its overlap with a NUMA node's pfn range
+   rather than by its start pfn, so node 0's first GB -- whose start pfn is
+   reserved -- is covered instead of dropped.  (Sashiko AI review)
+ - Initialize the per-node warm-up work for all possible nodes rather than
+   only the online ones.  (Sashiko AI review)
+ - Rebased onto current tip/master, converting to the new rdmsrq()
+   calling convention.
+
+Ashish Kalra (2):
+  x86/sev: Scan each core's own RMPOPT window
+  x86/sev: Add per-node RMPOPT windows for >2TB systems
+
+ arch/x86/include/asm/msr-index.h |   2 +
+ arch/x86/virt/svm/sev.c          | 167 +++++++++++++++++++++++++++----
+ 2 files changed, 149 insertions(+), 20 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  Set the VCPU affinity with sched_setaffinity() (for musl compatibility)
+[PATCH kvmtool v2 1/2] Set the VCPU affinity with sched_setaffinity() (for musl compatibility)
+Author: Mika Tammi <mikatammi@gmail.com>
+
+Commit 4c90ccf4c593 ("Correctly apply --vcpu-affinity to the VCPU
+threads") creates the VCPU threads with pthread_attr_setaffinity_np().
+That is a glibc extension, which musl doesn't have, so kvmtool no longer
+builds with musl:
+
+  util/util.c:221:23: error: implicit declaration of function 'pthread_attr_setaffinity_np'; did you mean 'pthread_setaffinity_np'? [-Wimplicit-function-declaration]
+
+musl can only set the affinity of a thread that already exists. If the
+thread that creates a VCPU thread did that, the VCPU could run before
+its affinity is in place, and on arm64 KVM_RUN fails on a CPU that the
+VCPU's PMU doesn't support. So have each VCPU thread set its own
+affinity as the first thing it does, with sched_setaffinity(), which
+kvmtool also used before that commit. As that commit intended, only the
+VCPU threads get the affinity.
+
+Give sched_setaffinity() the size that the CPU set is allocated with,
+CPU_ALLOC_SIZE(NR_CPUS). The size passed until now, sizeof(cpu_set_t),
+covers only CPUs 0-1023, and is larger than the set on riscv and mips.
+
+Fixes: 4c90ccf4c593 ("Correctly apply --vcpu-affinity to the VCPU threads")
+Assisted-by: Claude:claude-fable-5-2
+Signed-off-by: Mika Tammi <mikatammi@gmail.com>
+---
+v2:
+- Give sched_setaffinity() CPU_ALLOC_SIZE(NR_CPUS), the size of the CPU
+  set, instead of sizeof(cpu_set_t) (Alexandru)
+- Patch 2 is new: it removes kvm_create_vcpu_thread() (Alexandru)
+
+v1: https://lore.kernel.org/kvm/20261128061232.64870-1-mikatammi@gmail.com/
+
+Tested with nixpkgs' kvmtool package at kvmtool master (4b4aceb1dae7).
+The x86_64 builds with musl, dynamic and static, fail as above and
+build with this patch, as do x86_64 and arm64 with glibc, arm64 with
+static musl, and cross builds for riscv32, riscv64, powerpc64,
+powerpc64le and mips64el. On 8-CPU x86_64 and arm64 hosts with
+-c 2 --vcpu-affinity 2-3, the VCPU threads may run only on CPUs 2-3 and
+the other threads that lkvm creates on all eight, with glibc and musl
+alike and as with master's glibc build, and the guest boots. A static
+musl lkvm on QEMU rv32 and rv64 KVM hosts boots a guest with
+--vcpu-affinity 0.
+
+With CPUs that can't be used, each VCPU thread now fails with
+"sched_setaffinity: Invalid argument", where pthread_create() failed
+before.
+
+ builtin-run.c | 14 ++++++++++++++
+ util/util.c   | 19 +------------------
+ 2 files changed, 15 insertions(+), 18 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  mm: change behavior of pXdp_get()/pXd_page() in
+[PATCH v3 00/20] mm: change behavior of pXdp_get()/pXd_page() in
+Author: Yeoreum Yun <yeoreum.yun@arm.com>
+
+Using ptep_get() and its counterparts in common code is suboptimal on
+kernel configurations with generic compile-time folded page tables.
+By default, ptep_get() and its friends expands to READ_ONCE(),
+forcing the compiler to emit a load even when the value is not used afterwards.
+
+This issue was recently reported by Christophe Leroy [1] for ppc32
+preventing futher code conversion to ptep_get()/pmdp_get()/... helper
+and the same behavior can also be observed on arm64 when built with
+2- or 3-level page tables
+
+e.g) perf_get_page_size() in arm64 with CONFIG_PGTABLE_LEVEL=3:
+
+00000000000052a0 <perf_get_page_size>:
+    ...
+    52dc: d53b4234     	mrs	x20, DAIF
+    52e0: d50343df     	msr	DAIFSet, #0x3
+    ...
+    52fc: d35e9a69     	ubfx	x9, x19, #30, #9        /* pud_offset_lockless() */
+    5300: f9403508     	ldr	x8, [x8, #0x68]
+    5304: f869790a     	ldr	x10, [x8, x9, lsl #3]   /* pudp_get() */
+    5308: f90007ea     	str	x10, [sp, #0x8]
+    530c: f8697908     	ldr	x8, [x8, x9, lsl #3]    /* pudp_get() */
+    ...
+    5360: 90000009     	adrp	x9, 0x5000 <perf_prepare_sample+0x548>
+    5364: 92746908     	and	x8, x8, #0x7ffffff000
+    5368: d3557675     	ubfx	x21, x19, #21, #9       /* pmd_offset_lockless() */
+    ...
+    5394: f8757ac8     	ldr	x8, [x22, x21, lsl #3]  /* pmdp_get() */
+
+Though PGTABLE_LEVEL=3, since the pudp_get() still remain with
+READ_ONCE(), there's redundant load for the pud which is folded.
+
+To prevent generating suboptimal code, make pXdp_get() return a dummy
+entry for compile-time folded page tables, make the helpers such as
+pXd_offset()/pXd_offset_lockless(), set_pXd() validate dummy entries
+at compile time to catch the wrong usage and prohibit calls to
+pXd_page() in pgtable-nopXd.h.
+
+This series does not change the behaviour of existing code that directly
+manipulates folded page-table levels using set_pgd(), pgd_page_vaddr(), and
+related helpers. Those helpers continue to behave as before.
+
+The new restrictions only apply to code that adopts the pXdp_get()-based
+access model for compile-time folded page tables.
+
+As the pXdp_get() can return *dummy* entry, some of code using
+the stack value where saves the pXdp_get() could be a problematic:
+
+  1. Passing address of stack value where saves the pXdp_get() result
+     to pXd_offset() for example:
+
+       pud_t *pudp, pud;
+       pmd_t *pmdp;
+
+       pud = pudp_get(pudp, address);
+       pmdp = pmd_offset(&pud, pud, address);
+
+     (e.g. host_pfn_mapping_level() in loongarch).
+
+  2. Using the pXdp_get() result to use as argument of pXd_val() and
+     to check prot without checking pgtable is folded.
+     for example, x86's effective_prot().
+
+  3. Using set_pXd() with pXdp_get() will set problematic dummy entry
+     in folded page table like:
+
+       set_pXd(pxdp, pXdp_get(pxdp_k));
+
+  4. Using pgd_page_vaddr() to get the first-level pgtable.
+     passing dummy pxdp_get() for pgd_page_vaddr() will return wrong
+     address. Therefore, make pgd_page_vaddr() and pXd_pgtable() to
+     trigger the error for improper usage with folded dummy entry in the
+     generic compile-time folded pgtable.
+
+Thanksfully, above cases are rare since (1) most of usage using
+pXd_offset() with result of upper pXd_offset(), (2) it's extreamely
+rare to use pXd_val() for non-leaf entry in the kernel,
+(3) is to handle the vmalloc_fault or set the first level of page table
+and (4) to setup early page table and etc.
+
+Therefore, properly handle this uncommon and problematic pattern, and
+document the current design of compile-time folded page tables.
+
+This patch is based on mm-unstable.
+
+Future work
+===========
+ - print_bad_page_map() and show_pte() still prints dummy values
+   instead of printing the same content for all generic compile-time
+   folded page tables. We might want to skip printing dummy values later.
+
+ - We currently catch abuse of dummy values on the stack at compile-time by
+   relying on constant propagation by the compiler. Usama's work [3] on using
+   distinct types for sw vs. hw PTEs could help here as well."
+
+ - Clean up vmalloc fault handling by synchronizing the vmalloc entry on
+   32-bit architectures. This code is almost identical across architectures.
+
+ - Unfortunately, the current design of compile-time folded page tables appears
+   to be internally consistent but confusing. For example,
+   when CONFIG_PGTABLE_LEVELS is 2, p4d, pud, and pmd are expected to
+   be folded into pgd. However, the architecture code uses set_pmd()
+   to update the top-level page-table entry, even though it includes pgtable-nopmd.h.
+
+   In the future, it would be good to eliminate this source of confusion,
+   possibly by treating all folded upper levels consistently as dummy wrappers
+   around the highest real page-table level:
+
+         NOPGD
+   --> +------+           P4D
+       | ptr0 |-------> +------+           PUD
+       +------+         | ptr0 |-------> +-----+
+                        | ptr1 |-        | ptr | -------> ...
+                        | ptr2 | \       | ptr |
+                        | ptr3 |  \        ...
+                          ...      \
+                                    \        PUD
+                                     +----> +-----+
+                                            | ptr | -------> ...
+                                            | ptr |
+                                              ...
+
+Link: [1] https://lore.kernel.org/all/0019d675-ce3d-4a5c-89ed-f126c45145c9@kernel.org/
+Link: [2] https://lore.kernel.org/all/20251113014656.2605447-1-samuel.holland@sifive.com/
+Link: [3] https://lore.kernel.org/r/74182e50-b54f-4d2d-a27f-3a59a538d6bc@arm.com
+
+Patch History
+=============
+from v2 to v3:
+  - rebased on the latest mm-core/for-next
+  - add fixes tags.
+  - https://lore.kernel.org/all/20261102-dummy_ptxp3-v2-0-78840b2ec73c@arm.com/
+
+from v1 to v2:
+  - fix docutils warning.
+  - Link to v1: https://lore.kernel.org/r/20260921-dummy_ptxp3-v1-0-cd40cf68242e@arm.com
+
+from RFC v3 to v1:
+  - Drop and rebase for CONFIG_X86_DIRECT_GBPAGES and use the Dave's
+    patch (https://lore.kernel.org/all/20260902194718.E1FF3041@davehans-spike.ostc.intel.com/)
+  - Link to RFC v3: https://lore.kernel.org/r/20260902-dummy_ptxp3-v3-0-5d8f5b17c25c@arm.com
+
+from RFC v2 to RFC v3:
+  - repasre commit message
+  - move ptdump_pgtable_first_level() into pgalloc.h
+  - skip the huge pud operation when CONFIG_X86_DIRECT_GBPAGES is disabled
+  - docuemtns compile-time folded page table
+  - drop the applied patch.
+  - Link to RFC v2: https://lore.kernel.org/all/20260722-dummy_ptxp3-v2-0-d9e4bad31e0a@arm.com/
+
+from RFC v1 to RFC v2:
+  - Restore slient fallback to next pXd in set_pXd() and pXd_pgtable()
+    and add check whether they're called with dummy entry.
+  - Add some comment for returning first entry of pgd in arm with
+    2 pgtable-level
+  - Link to RFC v1: https://lore.kernel.org/all/20260713135614.1618183-1-yeoreum.yun@arm.com/
+
+---
+Dave Hansen (1):
+      x86/mm: Introduce helper for checking direct map 1G page support
+
+David Hildenbrand (Arm) (13):
+      mm/pgtable: define (pgd|p4d|pud)_offset_lockless() for folded page tables
+      ARM: mm: make nommu pgd_t a scalar
+      ARM: mm: make 2-level pgd_t a scalar
+      ARM: mm: remove custom pgdp_get()
+      LoongArch: mm: define pud_leaf() only when PUD exists
+      MIPS: mm: define pud_leaf() only when PUD exists
+      mm/pgtable: define (pgd|p4d|pud)_leaf() for folded page tables
+      openrisc/pgtable: drop __pmd_offset()
+      mm/pgtable: optimize pmdp_get() and friends for folded pagetable levels
+      mm/pgtable: catch abuse of folded dummy pgd_t/p4d_t/pud_t
+      mm/pgtable: disallow calling (pgd|p4d|pud)_page, pgd_page_vaddr() and (p4d|pud)_pgtable with dummy
+      mm/pgtable: disallow calling folded set_pgd/set_p4d/set_pud with dummy
+      Documentation: mm: clarify behaviour of compile-time folded page tables
+
+Yeoreum Yun (6):
+      loongarch: kvm: remove stack copy address of pXd in pXd_offset()
+      riscv: kvm: remove stack copy address of pXd in pXd_offset()
+      riscv: mm: use proper set_pXd() for generic compile-time folded patable in vmalloc_fault()
+      mm/pgtable: redefine PGTABLE_LEVEL enum with ascend order from PGD
+      x86: mm: use pgtable_level enum in effective_prot_pXd()
+      x86: mm: carve out the generic compile-time folded pgtable case in effective_prot()
+
+ Documentation/mm/page_tables.rst            | 84 +++++++++++++++++++++++++----
+ arch/arm/include/asm/page-nommu.h           |  4 +-
+ arch/arm/include/asm/pgtable-2level-types.h | 20 +++++--
+ arch/arm/include/asm/pgtable.h              |  2 -
+ arch/arm64/include/asm/pgtable.h            | 23 --------
+ arch/loongarch/include/asm/pgtable.h        |  2 +
+ arch/loongarch/kvm/mmu.c                    | 20 ++++---
+ arch/mips/include/asm/pgtable.h             |  2 +
+ arch/openrisc/include/asm/pgtable.h         |  3 --
+ arch/riscv/kvm/mmu.c                        | 20 ++++---
+ arch/riscv/mm/fault.c                       | 52 +++++++++++-------
+ arch/x86/include/asm/pgtable.h              | 14 +++++
+ arch/x86/kernel/cpu/common.c                |  2 +-
+ arch/x86/kernel/machine_kexec_64.c          |  2 +-
+ arch/x86/mm/dump_pagetables.c               | 18 ++++---
+ arch/x86/mm/init.c                          |  2 +-
+ arch/x86/mm/pat/set_memory.c                |  6 +--
+ include/asm-generic/pgtable-nop4d.h         | 54 +++++++++++++++----
+ include/asm-generic/pgtable-nopmd.h         | 54 +++++++++++++++----
+ include/asm-generic/pgtable-nopud.h         | 56 +++++++++++++++----
+ include/linux/pgtable.h                     | 69 +++++++++++++++++-------
+ 21 files changed, 369 insertions(+), 140 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  mm/pgtable: define
+[PATCH v3 01/20] mm/pgtable: define
+Author: Yeoreum Yun <yeoreum.yun@arm.com>
+
+
+The default helpers fallback to pud_offset(), passing a pointer to the
+stack value.
+
+Let's provide variants that do exactly what (pgd|p4d|pud)_offset() do,
+but ignore the passed pgd_t/p4d_t/pud_t, consequently not working on a
+pointer to the stack value like the default handlers would.
+
+With this patch, Drop the arm64 custom variant that did that. As it documents:
+
+	Note: reusing the original pointer means that it may be
+	dereferenced the same (live) page-table entry multiple times.
+	This is safe because it is still only loaded once in the
+	context of each level and the CPU guarantees same-address
+	read-after-read ordering.
+
+Do not document this, as the double read will be removed in the next patch.
+
+Also, this patch fixes the pXd leaf recheck in fast GUP to read the live
+entry rather than a stack copy, ensuring that concurrent mapping changes
+are detected when the pXd level is folded.
+
+Fixes: Fixes: d3f7b1bb2049 ("mm/gup: fix gup_fast with dynamic page table folding")
+Cc: <stable@vger.kernel.org>
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+---
+ arch/arm64/include/asm/pgtable.h    | 23 -----------------------
+ include/asm-generic/pgtable-nop4d.h |  7 +++++++
+ include/asm-generic/pgtable-nopmd.h |  7 +++++++
+ include/asm-generic/pgtable-nopud.h |  7 +++++++
+ 4 files changed, 21 insertions(+), 23 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: CCA: Prepare Realm memory management
+[PATCH v5 00/11] KVM: arm64: CCA: Prepare Realm memory management
+Author: Steven Price <steven.price@arm.com>
+
+This series adds the memory management plumbing for CCA, building on the
+basic RMM support [1]. Thanks to everyone who reviewed and tested the
+earlier versions.
+
+The patches introduce internal Realm VM state, prepare Realm stage-2
+setup and teardown, and provide RTT mapping and invalidation helpers.
+Realm memslots are restricted to the lower half of the IPA space because
+the protected and shared halves alias each other. The final patch
+connects the helpers to KVM's stage-2 MMU operations.
+
+This is the memory management portion of the larger Realm host series.
+Realm descriptor creation, REC entry and exit, activation, and the new
+uAPI follow in the integration stack. This series alone does not enable
+Realm creation.
+
+The integration branch [2] includes Realm creation, REC entry and exit,
+and the remaining host support on top of this series. The MM branch [3]
+contains just this series.
+
+Changes since v4:
+- Permit private-only guest_memfd backing by dropping the arm64 memslot
+  check that previously required mmap-capable guest_memfd.
+- Restrict Realm memslots to the protected IPA half and advertise Realm
+  private-memory support in separate patches. Remove the early
+  post-creation Realm memslot change restriction; faults validate the
+  guest_memfd state when mappings are made.
+- Unmap only private mappings during Realm teardown. Drop RTT folding
+  during unmap; shared invalidation uses atomic splits and unmaps the
+  enclosing block if a split cannot be allocated.
+- Preserve completed RMI mappings on partial failure or interruption,
+  and account for partially mapped writable backing memory.
+- Skip stage-2 debugfs dumps for Realms because the host cannot read
+  their RTTs.
+
+Changes since v3:
+- Keep pKVM-specific protected VM handling in the nVHE path and move
+  stage-2 destruction dispatch before basic Realm infrastructure.
+- Derive the Realm RTT start level from VTCR, matching KVM's minimum
+  two-level stage-2 layout for narrow IPAs on 64K-page hosts.
+- Split Realm guest_memfd and userspace-backed faults into dedicated
+  paths, leaving the native fault handlers unchanged.
+- Unmap earlier shared mappings when a later RMI map call fails.
+- Clarify the early memslot validation rationale and the arm64-wide
+  effect of in-place guest_memfd conversion.
+
+Changes since v2:
+- Move RMM mode reservation and RMI availability and feature checks to
+  the integration stack.
+- Require mmap-capable guest_memfd backing for all arm64 VMs and route
+  all guest_memfd faults through gmem_abort().
+- Store the Realm Descriptor physical address from initial Realm setup,
+  and improve SRO cleanup and RTT teardown error handling.
+- Use a local MMU cache for RTT invalidation, handle failed splits, and
+  validate returned RTT levels.
+- Bound protected RMI mapping calls to the encoded range and tighten
+  RTT creation, retry, and error handling.
+- Split common stage-2 destruction dispatch into its own patch before
+  registering the Realm stage-2 MMU operations.
+
+Changes since v1:
+- Add a guest_memfd prerequisite patch that checks whether the backing
+  file supports mmap when preparing an arm64 memslot.
+- Combine the RMI availability and feature checks into one patch, and
+  move Realm vCPU feature restrictions to the integration stack.
+- Correct Realm IPA sizing and RTT teardown, including teardown before
+  activation, RTT accounting, and handling of missing or folded RTTs.
+- Rework RTT mapping to respect IPA and physical alignment, handle
+  partial RMI progress, and retry interrupted operations.
+- Preserve private mappings when a Realm guest_memfd memslot deletion is
+  rejected, and tighten Realm fault handling and stage-2 destruction.
+
+[1] https://lore.kernel.org/all/20261007073537.2454351-1-suzuki.poulose@arm.com/
+[2] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v5/integration
+[3] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v5/mm
+
+Steven Price (7):
+  KVM: arm64: guest_memfd: Drop mmap requirement for memslots
+  KVM: arm64: Dispatch stage-2 destruction by VM flavor
+  KVM: arm64: CCA: Add basic infrastructure for creating a realm
+  KVM: arm64: CCA: Destroy RTTs
+  KVM: arm64: CCA: Add Realm RTT mapping and invalidation helpers
+  KVM: arm64: CCA: Advertise private memory support for Realms
+  KVM: arm64: CCA: Support runtime faulting of memory
+
+Suzuki K Poulose (4):
+  KVM: arm64: CCA: Introduce Realms
+  KVM: arm64: Pass range filter to stage2_unmap_range
+  KVM: arm64: CCA: Restrict Realm memslots to the lower IPA half
+  KVM: arm64: CCA: Add Realm stage-2 MMU operations
+
+ arch/arm64/include/asm/kvm_emulate.h |  29 +
+ arch/arm64/include/asm/kvm_host.h    |  27 +-
+ arch/arm64/include/asm/kvm_mmu.h     |   9 +-
+ arch/arm64/include/asm/kvm_rmi.h     | 107 ++++
+ arch/arm64/kvm/Kconfig               |   1 +
+ arch/arm64/kvm/Makefile              |   2 +-
+ arch/arm64/kvm/arm.c                 |  13 +-
+ arch/arm64/kvm/mmu.c                 | 313 +++++++++--
+ arch/arm64/kvm/pkvm.c                |   2 +-
+ arch/arm64/kvm/psci.c                |   3 +-
+ arch/arm64/kvm/ptdump.c              |   4 +-
+ arch/arm64/kvm/rmi.c                 | 808 +++++++++++++++++++++++++++
+ drivers/firmware/arm_rmm/rmi.c       |  10 -
+ include/linux/arm-rmi-cmds.h         |   8 +
+ 14 files changed, 1273 insertions(+), 63 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: guest_memfd: Drop mmap requirement for memslots
+[PATCH v5 01/11] KVM: arm64: guest_memfd: Drop mmap requirement for memslots
+Author: Steven Price <steven.price@arm.com>
+
+Arm64 rejects guest_memfd-backed memslots unless generic KVM marks
+them KVM_MEMSLOT_GMEM_ONLY. Without in-place conversion, that flag is
+set for mmap-capable guest_memfd files, reflecting the original arm64
+requirement for userspace-mappable backing.
+
+Realm VMs also need to bind private-only guest_memfd files, which do
+not support mmap. Their fault path obtains PFNs directly from
+guest_memfd through kvm_gmem_get_pfn(), without a userspace mapping.
+Remove the memslot restriction so these files can be used by Realms.
+Userspace remains responsible for supplying backing for shared IPAs.
+
+Suggested-by: Ackerley Tng <ackerleytng@google.com>
+Fixes: 32e200bd6e44 ("KVM: arm64: Enable support for guest_memfd backed memory")
+Signed-off-by: Steven Price <steven.price@arm.com>
+
+---
+Changes since v4:
+- Remove the arm64 memslot check that requires mmap-capable guest_memfd;
+  Realms can use private-only guest_memfd backing.
+---
+ arch/arm64/kvm/mmu.c | 7 -------
+ 1 file changed, 7 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  hw/i386: Track the IOMMU to which IOAPIC is attached
+[PATCH 1/6] hw/i386: Track the IOMMU to which IOAPIC is attached
+Author: Sairaj Kodilkar <sarunkod@amd.com>
+
+Hardware accelerated vIOMMU on AMD requires one vIOMMU per host IOMMU
+that backs assigned devices, so a guest can have multiple AMD vIOMMUs.
+
+The IOAPIC sits outside the PCI hierarchy, so its IOMMU cannot be
+looked up from a PCI bus. With multiple vIOMMUs, x86_iommu_get_default()
+no longer identifies it, yet KVM MSI route fixup, IVRS construction and
+the IEC notifier registration all need the IOMMU that remaps IOAPIC
+interrupts.
+
+Record it in the x86 machine state when the IOMMU is realized.
+
+Signed-off-by: Sairaj Kodilkar <sarunkod@amd.com>
+---
+ hw/i386/acpi-build.c  |  4 +++-
+ hw/i386/amd_iommu.c   |  4 +++-
+ hw/i386/intel_iommu.c |  1 +
+ hw/i386/pc.c          |  1 +
+ hw/intc/ioapic.c      | 18 +++++++++---------
+ include/hw/i386/x86.h |  4 ++++
+ target/i386/kvm/kvm.c |  4 ++--
+ 7 files changed, 23 insertions(+), 13 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  amd_iommu: Add support for multiple AMD vIOMMUs
+[PATCH 0/6] amd_iommu: Add support for multiple AMD vIOMMUs
+Author: Sairaj Kodilkar <sarunkod@amd.com>
+
+Overview
+--------
+This series lets a guest have more than one AMD vIOMMU. Each vIOMMU takes
+care of the devices under its own PCIe root bus (pcie.0 or a pxb-pcie).
+It builds on the root-bus series [1], which allows an AMD vIOMMU to sit
+on a root bus other than pcie.0.
+
+Motivation
+----------
+With the upcoming hardware-accelerated vIOMMU, each guest vIOMMU is tied
+to one host IOMMU through that host IOMMU's VFMMIO region. Because of
+this, VFIO devices that sit behind different host IOMMUs cannot share a
+single guest vIOMMU. If a guest gets passthrough devices from more than
+one host IOMMU, it needs one vIOMMU for each of them.
+
+Solution
+--------
+1. Track all vIOMMUs in a list in the PC machine, in creation order.
+2. Build one IVHD per AMD vIOMMU. Its device entries are the devices under
+   that vIOMMU's root bus; a child bus served by another vIOMMU is skipped,
+   so IVHDs never overlap.
+3. Give each vIOMMU its own 16 KiB MMIO window starting at 0xfed80000,
+   indexed by creation order. At most 8 vIOMMUs are allowed, so the windows
+   stay below smram-open-high at 0xfeda0000.
+4. Track the IOMMU that the IOAPIC is bound to, and register the KVM IEC
+   notifier on every vIOMMU instead of only the first one.
+5. Allow multiple AMD vIOMMUs in pc_iommu_pre_plug(). They cannot be mixed
+   with Intel or virtio IOMMUs.
+
+Every amd-iommu in a multi-vIOMMU configuration must use 'pci-id' to name
+its AMDVI-PCI device, and each must be on a different root bus.
+
+Command-line
+------------
+qemu-system-x86_64 \
+-enable-kvm -m 10G -smp 8  \
+-netdev user,id=USER0,hostfwd=tcp::3333-:22 \
+-netdev user,id=USER1 \
+-cpu EPYC-Genoa,x2apic=on,kvm-msi-ext-dest-id=on,+kvm-pv-unhalt,kvm-pv-tlb-flush,kvm-pv-ipi,kvm-pv-sched-yield  \
+-machine q35,kernel_irqchip=split \
+-global kvm-pit.lost_tick_policy=discard \
+-nographic \
+-kernel <vmlinuz> \
+-initrd <initrd.img> \
+-blockdev node-name=drive0,driver=qcow2,file.driver=file,file.filename=<IMG> \
+-device virtio-blk-pci,num-queues=8,drive=drive0 \
+-device pxb-pcie,id=pcie.1,bus=pcie.0,bus_nr=0x40 \
+-device pcie-root-port,id=rp1.1,bus=pcie.1,chassis=1,slot=1 \
+-device pcie-root-port,id=rp1.2,bus=pcie.1,chassis=2,slot=1 \
+-device AMDVI-PCI,id=iommupci0,bus=rp1.1 \
+-device amd-iommu,intremap=on,dma-remap=on,intremap=off,xtsup=off,pci-id=iommupci0 \
+-device virtio-net-pci,id=vnet0,iommu_platform=on,disable-legacy=on,romfile=,netdev=USER0,bus=rp1.2 \
+-device pxb-pcie,id=pcie.2,bus=pcie.0,bus_nr=0x50 \
+-device pcie-root-port,id=rp2.1,bus=pcie.2,chassis=3,slot=1 \
+-device pcie-root-port,id=rp2.2,bus=pcie.2,chassis=4,slot=1 \
+-device AMDVI-PCI,id=iommupci1,bus=rp2.1 \
+-device amd-iommu,intremap=on,dma-remap=on,intremap=off,xtsup=off,pci-id=iommupci1 \
+-device virtio-net-pci,id=vnet1,iommu_platform=on,disable-legacy=on,romfile=,netdev=USER1,bus=rp2.2
+
+Examples
+--------
+Example1, For below PCI configuration AMD IOMMU 1 will serve all the devices
+under pxb-pci1 and AMD IOMMU 2 will serve all the devices under pxb-pci2.
+
+pcie.0 -+- pxb-pci1 -+- pcie-root-port1.1 --- AMD IOMMU 1
+        |            +- pcie-root-port2.1 --- Device1
+        |            \- pcie-root-port3.1 --- Device2
+        \- pxb-pci2 -+- pcie-root-port2.1 --- AMD IOMMU 2
+                     +- pcie-root-port2.2 --- Device3
+                     \- pcie-root-port2.3 --- Device4
+
+Example2, For below PCI configuration, AMD IOMMU 3 will only serve Device5 and
+Device6 and devices under pxb-pci buses will be served by IOMMUs of respective
+buses.
+
+pcie.0 -+- pxb-pci1 -+- pcie-root-port1.1 --- AMD IOMMU 1
+        |            +- pcie-root-port2.1 --- Device1
+        |            \- pcie-root-port3.1 --- Device2
+        +- pxb-pci2 -+- pcie-root-port2.1 --- AMD IOMMU 2
+        |            +- pcie-root-port2.2 --- Device3
+        |            \- pcie-root-port2.3 --- Device4
+        +--- AMD IOMMU 3
+        +--- Device5
+        \--- Device6
+
+Example3, The below PCI configuration is invalid since both IOMMUs share same
+root bus i.e. pxb-pci1.
+
+[A] pcie.0 -+- pxb-pci1 -+- pcie-root-port1 --- AMD IOMMU 1
+                         +- pcie-root-port2 --- AMD IOMMU 2
+                         +- pcie-root-port3 --- Device2
+                         \- pcie-root-port4 --- Device3
+
+[B] amd-iommu devices with and without 'pci-id' mixed.
+[C] More than 8 amd-iommu devices.
+[D] amd-iommu mixed with intel-iommu or virtio-iommu.
+
+---
+Patches are based on top of 9cda597a1a39 and patch [1]
+
+[1] https://lore.kernel.org/all/20261116134209.30331-1-sarunkod@amd.com/
+---
+
+Sairaj Kodilkar (6):
+  hw/i386: Track the IOMMU to which IOAPIC is attached
+  i386/kvm: x86_iommu: Introduce per-iommu notify_list_inited flag
+  acpi-build: i386/pc: Track vIOMMUs in a list
+  amd_iommu: acpi-build: Add support for multiple AMD-IOMMUs
+  amd_iommu: Introduce AMDIVRSInfo for shared IVRS construction
+  x86-iommu: Allow multiple AMD vIOMMU devices
+
+ hw/i386/acpi-build.c        | 209 ++++++++++++++++++++----------------
+ hw/i386/amd_iommu-stub.c    |  26 -----
+ hw/i386/amd_iommu.c         |  76 ++++++++++---
+ hw/i386/amd_iommu.h         |  15 ++-
+ hw/i386/intel_iommu.c       |   1 +
+ hw/i386/meson.build         |   3 +-
+ hw/i386/pc.c                |  36 +++++--
+ hw/i386/x86-iommu-stub.c    |   5 -
+ hw/i386/x86-iommu.c         |  16 +--
+ hw/intc/ioapic.c            |  18 ++--
+ include/hw/i386/pc.h        |   9 +-
+ include/hw/i386/x86-iommu.h |   8 +-
+ include/hw/i386/x86.h       |   4 +
+ target/i386/kvm/kvm.c       |  19 ++--
+ 14 files changed, 252 insertions(+), 193 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: s390: Don't kick vcpus for floating IRQs that are no longer pending
+[PATCH] KVM: s390: Don't kick vcpus for floating IRQs that are no longer pending
+Author: Christian Borntraeger <borntraeger@linux.ibm.com>
+
+kick_cpu_irq() searches for a vcpu that can take the injected floating
+IRQ, starting with last_sleep_cpu, and, if it does not find one that
+is suitable it wakes up all vcpus to avoid starvation.
+
+For GISA interrupts, __inject_io() only sets the IPM bit and the
+hardware may deliver the interrupt to a vcpu running in SIE before
+kick_cpu_irq() looks at it. The IPM bit is then already clear, so
+deliverable_irqs() returns 0 for every vcpu and all vcpus are woken up
+for an interrupt that has already been delivered.
+
+Whenever a candidate vcpu cannot take the IRQ, check whether the IRQ is
+still pending for the VM at all and skip the kick if it is not. The
+common case, where the last_sleep_cpu guess works, is not affected:
+deliverable_irqs() has already looked at the pending IRQs then.
+
+Measured with a 12 vcpu guest doing 4k random reads (4 jobs, iodepth
+32) on a host NVMe attached as virtio-blk with 4 queues mapped to 2
+iothreads, all QEMU threads pinned to vertical high/medium CPUs of a
+shared LPAR (function profile via ftrace, so absolute times include
+tracing overhead):
+
+                                   before          after
+  vcpu wakeups per kick            9.05            1.40
+  kick_cpu_irq() avg               4.77us          0.41us
+  eventfd_write() avg (irqfd)      3.67us          0.70us
+  IOPS                             773k - 774k     806k - 809k
+  host CPU per I/O                 7.7us           7.1 - 7.3us
+
+virtio-net also shows benefit.
+
+Fixes: 370b3a89cbd9 ("KVM: s390: Improve floating IRQ injection behavior")
+Signed-off-by: Christian Borntraeger <borntraeger@linux.ibm.com>
+
+---
+ arch/s390/kvm/s390/interrupt.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  vhost/vsock: wait for RCU grace period before rehashing CID
+[PATCH] vhost/vsock: wait for RCU grace period before rehashing CID
+Author: Bilal Hashim <AeeSec@126.com>
+
+In vhost_vsock_set_cid(), when a vhost_vsock instance already has a CID
+assigned, hash_del_rcu(&vsock->hash) is immediately followed by
+hash_add_rcu(vhost_vsock_hash, &vsock->hash, vsock->guest_cid) without
+waiting for an RCU grace period.
+
+Reusing an hlist_node that was just removed with hash_del_rcu() overwrites
+its next pointer while concurrent RCU readers in vhost_vsock_get()
+(called from vhost_transport_send_pkt(), vhost_transport_cancel_pkt(),
+vhost_vsock_reset_orphans(), etc.) may still be traversing that bucket.
+This can cause RCU readers to:
+- jump to another hash bucket or terminate early, missing unrelated active
+  vhost_vsock instances (for example causing vhost_vsock_reset_orphans()
+  to reset healthy connections or vhost_transport_send_pkt() to return
+  -ENODEV); or
+- loop indefinitely inside an RCU read-side critical section (RCU stall /
+  soft lockup) when two instances in the same bucket are repeatedly
+  rehashed via VHOST_VSOCK_SET_GUEST_CID.
+
+Fix this by returning early when the CID is unchanged, calling
+synchronize_rcu() after hash_del_rcu() before modifying vsock->guest_cid
+and re-inserting into vhost_vsock_hash, and annotating concurrent accesses
+to vsock->guest_cid with WRITE_ONCE()/READ_ONCE().
+
+Found by manual code inspection.
+
+Fixes: 433fc58e6bf2 ("VSOCK: Introduce vhost_vsock.ko")
+Cc: stable@vger.kernel.org
+Signed-off-by: Bilal Hashim <AeeSec@126.com>
+---
+ drivers/vhost/vsock.c | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: nv: Use a vcpu request to reprogram the
+[PATCH v3 1/9] KVM: arm64: nv: Use a vcpu request to reprogram the
+Author: Dan Carpenter <dan@pereq.eu>
+
+Sashiko pointed out a sleeping in atomic bug in
+kvm_pmu_nested_transition().
+
+BUG: sleeping function called from invalid context at ./include/linux/sched/mm.h:322
+ kmem_cache_alloc_node_noprof (mm/slub.c:4679)
+ perf_event_alloc (kernel/events/core.c:13522)
+ perf_event_create_kernel_counter (kernel/events/core.c:14500 kernel/events/core.c:14477)
+ kvm_pmu_create_perf_event (arch/arm64/kvm/pmu-emul.c:743 (discriminator 1))
+ kvm_pmu_nested_transition (arch/arm64/kvm/pmu-emul.c:1360)
+ kvm_inject_nested (arch/arm64/kvm/emulate-nested.c:2932)
+ kvm_inject_nested_serror (arch/arm64/kvm/emulate-nested.c:2984)
+ kvm_inject_serror_esr (arch/arm64/kvm/inject_fault.c:365)
+ kvm_nested_sync_hwstate (arch/arm64/kvm/nested.c:2245 (discriminator 1))
+ kvm_arch_vcpu_ioctl_run (arch/arm64/kvm/arm.c:1560)
+
+The problem is that kvm_arch_vcpu_ioctl_run() calls preempt_disable()
+and perf_event_alloc() does a sleeping allocation.  Fix this by moving
+the transition into a vCPU request.  It is safe to delay the transition
+because the request is still handled before the vcpu runs again.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-232776@kernel.org/
+Suggested-by: Oliver Upton <oupton@kernel.org>
+Fixes: ae323e035801 ("KVM: arm64: nv: Reprogram PMU events affected by nested transition")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+v3: New patch
+---
+ arch/arm64/include/asm/kvm_host.h | 1 +
+ arch/arm64/kvm/arm.c              | 3 +++
+ arch/arm64/kvm/emulate-nested.c   | 4 ++--
+ 3 files changed, 6 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Fix kvm_reset_vcpu() and SError
+[PATCH v3 0/9] KVM: arm64: Fix kvm_reset_vcpu() and SError
+Author: Dan Carpenter <dan@pereq.eu>
+
+Our formal proof work at Pereq found a way to trigger a WARN() by
+injecting two SErrors.  That single patch evolved into 8 fixes and
+a self test.
+
+Changes in v3:
+  PATCH 1: KVM: arm64: nv: Use a vcpu request to reprogram the PMU
+  This is a new patch.  Sashiko found a sleeping in atomic bug.  Move
+  kvm_pmu_nested_transition() to a vCPU request to fix this as Oliver
+  Upton suggested.
+
+  PATCH 3: KVM: arm64: Reset SP_EL1, ELR_EL1 and SPSR_EL1 when resetting a vcpu
+  Do this in kvm_reset_vcpu_core() which is the shared helper with s390
+  as Suzuki Poulose suggested.
+
+  PATCH 6: KVM: arm64: nv: Replace a pending SError when injecting a new one
+  Improve the commit message as Oliver requested
+
+Changes in v2:
+  Added 7 new bug fixes and a selftest.
+- Link to v2: https://lore.kernel.org/all/20261125-double_exception-v2-0-224689d8a764@pereq.eu/
+
+Included in v1:
+  [PATCH v2 7/8] KVM: arm64: nv: Re-inject a stored SError after the exit is handled
+- Link to v1: https://patch.msgid.link/20261123-double_exception-v1-1-cd82b59a232d@pereq.eu
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+To: Marc Zyngier <maz@kernel.org>
+To: Oliver Upton <oupton@kernel.org>
+To: Fuad Tabba <fuad.tabba@linux.dev>
+To: Joey Gouly <joey.gouly@arm.com>
+To: Steffen Eiden <seiden@linux.ibm.com>
+To: Suzuki K Poulose <suzuki.poulose@arm.com>
+To: Zenghui Yu <yuzenghui@huawei.com>
+To: Catalin Marinas <catalin.marinas@arm.com>
+To: Will Deacon <will@kernel.org>
+To: Mark Rutland <mark.rutland@arm.com>
+To: Rusty Russell <rusty@rustcorp.com.au>
+To: Marcelo Tosatti <mtosatti@redhat.com>
+To: James Morse <james.morse@arm.com>
+To: Sebastian Ott <sebott@redhat.com>
+To: Eric Auger <eric.auger@redhat.com>
+To: Paolo Bonzini <pbonzini@redhat.com>
+To: Sean Christopherson <seanjc@google.com>
+To: Shuah Khan <shuah@kernel.org>
+Cc: Karthik Bhargavan <karthik@pereq.eu>
+Cc: Clément Blaudeau <clement@cryspen.com>
+Cc: linux-arm-kernel@lists.infradead.org
+Cc: kvmarm@lists.linux.dev
+Cc: linux-kernel@vger.kernel.org
+Cc: kvm@vger.kernel.org
+Cc: linux-kselftest@vger.kernel.org
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+
+---
+Dan Carpenter (9):
+      KVM: arm64: nv: Use a vcpu request to reprogram the PMU
+      KVM: arm64: Drop an incomplete MMIO access when resetting a vcpu
+      KVM: arm64: Reset SP_EL1, ELR_EL1 and SPSR_EL1 when resetting a vcpu
+      KVM: arm64: Discard a pending SError when resetting a vcpu
+      KVM: arm64: nv: Discard nested SError in kvm_reset_vcpu()
+      KVM: arm64: nv: Replace a pending SError when injecting a new one
+      KVM: arm64: nv: Don't deliver a pending SError to the wrong guest
+      KVM: arm64: nv: Re-inject a stored SError after the exit is handled
+      KVM: arm64: selftests: Test that a vcpu reset clears the vcpu's state
+
+ arch/arm64/include/asm/kvm_emulate.h           |   9 ++
+ arch/arm64/include/asm/kvm_host.h              |   1 +
+ arch/arm64/kvm/arm.c                           |   4 +
+ arch/arm64/kvm/emulate-nested.c                |  18 ++-
+ arch/arm64/kvm/inject_fault.c                  |  10 ++
+ arch/arm64/kvm/nested.c                        |  16 +-
+ arch/arm64/kvm/reset.c                         |   5 +
+ tools/testing/selftests/kvm/Makefile.kvm       |   1 +
+ tools/testing/selftests/kvm/arm64/vcpu_reset.c | 210 +++++++++++++++++++++++++
+ 9 files changed, 262 insertions(+), 12 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  RISC-V: KVM: Sanitize TLB on both previous and next host CPU
+[PATCH] RISC-V: KVM: Sanitize TLB on both previous and next host CPU
+Author: Anup Patel <anup.patel@oss.qualcomm.com>
+
+Currently, KVM RISC-V only sanitize TLB on the next host CPU after
+VCPU migration but the VCPU might have left stale TLBs on the previous
+host CPU which may affect other VCPUs of the same Guest.
+
+To address the above issue, sanitize TLB on previous host CPU before
+the VCPU runs on the next host CPU. This can be achieved by introducing
+per-VCPU sanitize TLB mask where each VCPU sanitizes TLB before running
+if current host CPU is set in it's sanitize TLB mask. The VCPU must also
+kick other VCPU of same Guest after setting previous host CPU in their
+sanitize TLB mask.
+
+Co-developed-by: Yaxing Guo <guoyaxing@bosc.ac.cn>
+Signed-off-by: Yaxing Guo <guoyaxing@bosc.ac.cn>
+Signed-off-by: Anup Patel <anup.patel@oss.qualcomm.com>
+---
+ arch/riscv/include/asm/kvm_host.h |  4 ++++
+ arch/riscv/kvm/tlb.c              | 29 +++++++++++++++++++++++++----
+ arch/riscv/kvm/vcpu.c             |  2 ++
+ 3 files changed, 31 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: VMX: Check data segment type and TR/LDTR descriptor type in __vmx_guest_state_valid()
+[PATCH] KVM: VMX: Check data segment type and TR/LDTR descriptor type in __vmx_guest_state_valid()
+Author: Daolong Zhang <dlzhangak@isoftstone.com>
+
+According to Intel SDM Vol. 3C, "Checks on Guest Segment Registers":
+ - For DS, ES, FS, and GS, if the segment is usable and the guest is not
+   in virtual-8086 mode, bit 0 of the Type field must be 1 (accessed),
+   and if bit 3 of the Type field is 1 (code segment), then bit 1 must
+   be 1 (readable).
+ - For TR, the S flag (descriptor type) must be 0.
+ - For LDTR, if LDTR is usable, the S flag must be 0.
+
+Currently, data_segment_valid() does not check the accessed bit or the
+readable bit for code segments, and neither tr_valid() nor ldtr_valid()
+checks that the S flag is 0.
+
+When is_unrestricted_guest(vcpu) is false (e.g. unrestricted_guest=0 or
+running a restricted L2 guest), __vmx_guest_state_valid() falsely
+reports such segment states as valid and leaves emulation_required as
+false. As a result, KVM attempts a hardware VM-Entry that fails with
+EXIT_REASON_INVALID_STATE (causing KVM_EXIT_FAIL_ENTRY for L1, or
+reflecting a spurious VM-Entry failure to L1 instead of synthesizing
+EXIT_REASON_TRIPLE_FAULT when L2 state is stuffed via RSM or
+KVM_SET_NESTED_STATE).
+
+Add the missing Type checks in data_segment_valid() and the S flag
+checks in tr_valid() and ldtr_valid().
+
+Fixes: 648dfaa7df2d ("KVM: VMX: Add Guest State Validity Checks")
+Signed-off-by: Daolong Zhang <dlzhangak@isoftstone.com>
+---
+ arch/x86/kvm/vmx/vmx.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From 6b58f75bc6 to 07f5e370a8
+KVM mailing list update from 6b58f75bc6 to 07f5e370a8
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     26 google.com
+     19 arm.com
+     17 kernel.org
+     10 pereq.eu
+      5 linux.dev
+      2 docker.com
+      1 aashishsharma.net
+
+Top 15 contributors (Based on Email Body)
+
+     25  Vincent Donnefort <vdonnefort@google.com>
+     17  Mark Brown <broonie@kernel.org>
+     10  Dan Carpenter <dan@pereq.eu>
+      8  Steven Price <steven.price@arm.com>
+      7  Ryan Roberts <ryan.roberts@arm.com>
+      4  Suzuki K Poulose <suzuki.poulose@arm.com>
+      4  Fuad Tabba <fuad.tabba@linux.dev>
+      2  Eric Curtin <eric.curtin@docker.com>
+      1  Usama Arif <usama.arif@linux.dev>
+      1  Keir Fraser <keirf@google.com>
+      1  Aashish Sharma <aashish@aashishsharma.net>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  arm64/gcs: Ensure FGTs for EL1 GCS instructions
+[PATCH v22 01/16] arm64/gcs: Ensure FGTs for EL1 GCS instructions
+Author: Mark Brown <broonie@kernel.org>
+
+The initial EL2 setup for GCS did not include disabling of EL1 usage of
+GCS instructions, also disable these traps.
+
+Fixes: ff5181d8a2a8 ("arm64/gcs: Provide basic EL2 setup to allow GCS usage at EL0 and EL1")
+Reviewed-by: Leonardo Bras <leo.bras@arm.com>
+Reviewed-by: Lorenzo Stoakes (ARM) <ljs@kernel.org>
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+ arch/arm64/include/asm/el2_setup.h | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Provide guest support for GCS
+[PATCH v22 00/16] KVM: arm64: Provide guest support for GCS
+Author: Mark Brown <broonie@kernel.org>
+
+The arm64 Guarded Control Stack (GCS) feature provides support for
+hardware protected stacks of return addresses, intended to provide
+hardening against return oriented programming (ROP) attacks and to make
+it easier to gather call stacks for applications such as profiling.
+
+When GCS is active a secondary stack called the Guarded Control Stack is
+maintained, protected with a memory attribute which means that it can
+only be written with specific GCS operations.  The current GCS pointer
+can not be directly written to by userspace.  When a BL is executed the
+value stored in LR is also pushed onto the GCS, and when a RET is
+executed the top of the GCS is popped and compared to LR with a fault
+being raised if the values do not match.  GCS operations may only be
+performed on GCS pages, a data abort is generated if they are not.
+
+The combination of hardware enforcement and lack of extra instructions
+in the function entry and exit paths should result in something which
+has less overhead and is more difficult to attack than a purely software
+implementation like clang's shadow stacks.
+
+This series implements support for managing GCS for KVM guests.
+
+Signed-off-by: Mark Brown <broonie@kernel.org>
+---
+Changes in v22:
+- Rebase onto v7.4-rc5, there are dependencies on several fixes merged
+  in this -rc.
+- Drop handling of EXLOCK for SPSR_EL1 and ELR_EL1, this could only be
+  reached with guest HCR_EL2.NV1 set but as of 0f1bdabb82be ("KVM:
+  arm64: Force HCR_EL2.NV1 to RES0 unconditionally") that can never
+  happen.  Instead drop the unreachable accessors.
+- Add GCS specific handling to the stage 1 walker.
+- Handle ISS2.GCS for memory faults.
+- Don't be quite so enthusiastic about issuing GCSB DSYNC.
+- Ensure we don't inherit a bad EXLOCK configuration from other guests.
+- Further simplify the EXLOCK emulation code to a minimal set.
+- Cover more cases in the EXLOCK test case, using HVC to force handling
+  through the hypervisor and covering more host injected cases.
+- Run the guest before injecting exceptions in gcs_exceptions.c.
+- Refresh the esr.h sync.
+- Clarifications and corrections to commit logs.
+- Link to v21: https://patch.msgid.link/20260930-arm64-gcs-v21-0-3556644cd927@kernel.org
+
+Changes in v21:
+- Drop "KVM: arm64: Fix FGT mapping for HFGITR_EL2.nGCSEPP" which was
+  applied as 089e4f3c4862.
+- Reject creation of guests with GCS without S1PIE, or S1PIE/S1POE
+  without TCR2.  Add selftest coverage for this.
+- Flip order of GCSPR_EL2 and GCSCR_EL2 in el2_reg in get-reg-list.
+- Remove ineffective selftest cases with HFGITR_EL2.ERET set.
+- Formatting and clarity tweaks.
+- Link to v20: https://patch.msgid.link/20260901-arm64-gcs-v20-0-f31750bdfadb@kernel.org
+
+Changes in v20:
+- Rebase onto v7.3-rc1.
+- Relax GCSB DSYNCs, remove them when loading the vCPU and move them to
+  vcpu_put() on the outgoing path.
+- Make kvm_check_illegal_exlock_returns() mode change checks more
+  similar to compute_exlock().
+- Use kvm_has_gcs() in ctxt_has_gcs().
+- Move some EL2 register saves under S1PIE checks.
+- Link to v19: https://patch.msgid.link/20260812-arm64-gcs-v19-0-9105afd828ac@kernel.org
+
+Changes in v19:
+- Fix accessor for GCSCR_EL2 in emulation.
+- Correct locate_direct_register() for EL0 registers.
+- Don't check for GCS without S1PIE when restoring vEL2.
+- Move barriers to align better with nearby dsbs.
+- Link to v18: https://patch.msgid.link/20260803-arm64-gcs-v18-0-fd8c40f5ad88@kernel.org
+
+Changes in v18:
+- Reinject all GCS exceptions from nested guests.
+- Include GCSCRE0_EL1 and GCSPR_EL0 in the live CPU register accessors.
+- Sort el2_regs in get-reg-list.
+- Link to v17: https://patch.msgid.link/20260731-arm64-gcs-v17-0-5e39ca01b14e@kernel.org
+
+Changes in v17:
+- Rebase onto v7.2-rc4.
+- Fix mapping of HFGITR_EL2.nGCSEPP.
+- Implement a test for NV emulation around EXLOCK.
+- Fix NV exception emulation issues.
+- Add GCS[PC]R_EL1 to locate_direct_register().
+- Add barriers.
+- Add ID_AA64PFR1_EL1.GCS to set_id_regs.
+- Comment updates.
+- Link to v16: https://lore.kernel.org/r/20250912-arm64-gcs-v16-0-6435e5ec37db@kernel.org
+
+Changes in v16:
+- Rebase onto v6.17-rc3.
+- Also expose the feature to nested guests.
+- Implement emulation of EXLOCK when returning from nested guests.
+- Rename enter_exception_gcs() to compute_exlock().
+- Move all ID_AA64PFR1_EL1 handling to the final kernel patch.
+- Drop unneeded forwarding of GCS exceptions.
+- Commit and cover message updates.
+- Link to v15: https://lore.kernel.org/r/20250820-arm64-gcs-v15-0-5e334da18b84@kernel.org
+
+Changes in v15:
+- Rebase onto v6.17-rc1.
+- Link to v14: https://lore.kernel.org/r/20241005-arm64-gcs-v14-0-59060cd6092b@kernel.org
+
+Changes in v14:
+- Rebase onto arm64/for-next/gcs which includes all the non-KVM support.
+- Manage the fine grained traps for GCS instructions.
+- Manage PSTATE.EXLOCK when delivering exceptions to KVM guests.
+- Link to v13: https://lore.kernel.org/r/20241001-arm64-gcs-v13-0-222b78d87eee@kernel.org
+
+Changes in v13:
+- Rebase onto v6.12-rc1.
+- Allocate VM_HIGH_ARCH_6 since protection keys used all the existing
+  bits.
+- Implement mm_release() and free transparently allocated GCSs there.
+- Use bit 32 of AT_HWCAP for GCS due to AT_HWCAP2 being filled.
+- Since we now only set GCSCRE0_EL1 on change ensure that it is
+  initialised with GCSPR_EL0 accessible to EL0.
+- Fix OOM handling on thread copy.
+- Link to v12: https://lore.kernel.org/r/20240829-arm64-gcs-v12-0-42fec947436a@kernel.org
+
+Changes in v12:
+- Clarify and simplify the signal handling code so we work with the
+  register state.
+- When checking for write aborts to shadow stack pages ensure the fault
+  is a data abort.
+- Depend on !UPROBES.
+- Comment cleanups.
+- Link to v11: https://lore.kernel.org/r/20240822-arm64-gcs-v11-0-41b81947ecb5@kernel.org
+
+Changes in v11:
+- Remove the dependency on the addition of clone3() support for shadow
+  stacks, rebasing onto v6.11-rc3.
+- Make ID_AA64PFR1_EL1.GCS writeable in KVM.
+- Hide GCS registers when GCS is not enabled for KVM guests.
+- Require HCRX_EL2.GCSEn if booting at EL1.
+- Require that GCSCR_EL1 and GCSCRE0_EL1 be initialised regardless of
+  if we boot at EL2 or EL1.
+- Remove some stray use of bit 63 in signal cap tokens.
+- Warn if we see a GCS with VM_SHARED.
+- Remove rdundant check for VM_WRITE in fault handling.
+- Cleanups and clarifications in the ABI document.
+- Clean up and improve documentation of some sync placement.
+- Only set the EL0 GCS mode if it's actually changed.
+- Various minor fixes and tweaks.
+- Link to v10: https://lore.kernel.org/r/20240801-arm64-gcs-v10-0-699e2bd2190b@kernel.org
+
+Changes in v10:
+- Fix issues with THP.
+- Tighten up requirements for initialising GCSCR*.
+- Only generate GCS signal frames for threads using GCS.
+- Only context switch EL1 GCS registers if S1PIE is enabled.
+- Move context switch of GCSCRE0_EL1 to EL0 context switch.
+- Make GCS registers unconditionally visible to userspace.
+- Use FHU infrastructure.
+- Don't change writability of ID_AA64PFR1_EL1 for KVM.
+- Remove unused arguments from alloc_gcs().
+- Typo fixes.
+- Link to v9: https://lore.kernel.org/r/20240625-arm64-gcs-v9-0-0f634469b8f0@kernel.org
+
+Changes in v9:
+- Rebase onto v6.10-rc3.
+- Restructure and clarify memory management fault handling.
+- Fix up basic-gcs for the latest clone3() changes.
+- Convert to newly merged KVM ID register based feature configuration.
+- Fixes for NV traps.
+- Link to v8: https://lore.kernel.org/r/20240203-arm64-gcs-v8-0-c9fec77673ef@kernel.org
+
+Changes in v8:
+- Invalidate signal cap token on stack when consuming.
+- Typo and other trivial fixes.
+- Don't try to use process_vm_write() on GCS, it intentionally does not
+  work.
+- Fix leak of thread GCSs.
+- Rebase onto latest clone3() series.
+- Link to v7: https://lore.kernel.org/r/20231122-arm64-gcs-v7-0-201c483bd775@kernel.org
+
+Changes in v7:
+- Rebase onto v6.7-rc2 via the clone3() patch series.
+- Change the token used to cap the stack during signal handling to be
+  compatible with GCSPOPM.
+- Fix flags for new page types.
+- Fold in support for clone3().
+- Replace copy_to_user_gcs() with put_user_gcs().
+- Link to v6: https://lore.kernel.org/r/20231009-arm64-gcs-v6-0-78e55deaa4dd@kernel.org
+
+Changes in v6:
+- Rebase onto v6.6-rc3.
+- Add some more gcsb_dsync() barriers following spec clarifications.
+- Due to ongoing discussion around clone()/clone3() I've not updated
+  anything there, the behaviour is the same as on previous versions.
+- Link to v5: https://lore.kernel.org/r/20230822-arm64-gcs-v5-0-9ef181dd6324@kernel.org
+
+Changes in v5:
+- Don't map any permissions for user GCSs, we always use EL0 accessors
+  or use a separate mapping of the page.
+- Reduce the standard size of the GCS to RLIMIT_STACK/2.
+- Enforce a PAGE_SIZE alignment requirement on map_shadow_stack().
+- Clarifications and fixes to documentation.
+- More tests.
+- Link to v4: https://lore.kernel.org/r/20230807-arm64-gcs-v4-0-68cfa37f9069@kernel.org
+
+Changes in v4:
+- Implement flags for map_shadow_stack() allowing the cap and end of
+  stack marker to be enabled independently or not at all.
+- Relax size and alignment requirements for map_shadow_stack().
+- Add more blurb explaining the advantages of hardware enforcement.
+- Link to v3: https://lore.kernel.org/r/20230731-arm64-gcs-v3-0-cddf9f980d98@kernel.org
+
+Changes in v3:
+- Rebase onto v6.5-rc4.
+- Add a GCS barrier on context switch.
+- Add a GCS stress test.
+- Link to v2: https://lore.kernel.org/r/20230724-arm64-gcs-v2-0-dc2c1d44c2eb@kernel.org
+
+Changes in v2:
+- Rebase onto v6.5-rc3.
+- Rework prctl() interface to allow each bit to be locked independently.
+- map_shadow_stack() now places the cap token based on the size
+  requested by the caller not the actual space allocated.
+- Mode changes other than enable via ptrace are now supported.
+- Expand test coverage.
+- Various smaller fixes and adjustments.
+- Link to v1: https://lore.kernel.org/r/20230716-arm64-gcs-v1-0-bf567f93bba6@kernel.org
+
+---
+Mark Brown (16):
+      arm64/gcs: Ensure FGTs for EL1 GCS instructions are disabled
+      KVM: arm64: Drop the SPSR_EL1 and ELR_EL1 trap accessors
+      KVM: arm64: Manage GCS access and registers for guests
+      KVM: arm64: Ensure GCS memory effects are visible
+      KVM: arm64: Set PSTATE.EXLOCK when entering an exception
+      KVM: arm64: Validate GCS exception lock when emulating ERET
+      KVM: arm64: Forward GCS exceptions to nested guests
+      KVM: arm64: Preserve ISS2.GCS when injecting a Data Abort
+      KVM: arm64: Fully implement GCS in the stage-1 walker
+      KVM: arm64: Allow GCS to be enabled for guests
+      KVM: selftests: arm64: Check invalid feature combination handling
+      KVM: selftests: arm64: Add GCS registers to get-reg-list
+      KVM: selftests: arm64: Add GCS to set_id_regs
+      KVM: selftests: arm64: Only restore SPSR_EL1 and ELR_EL1 if they change
+      tools: Synchronise the kernel esr.h
+      KVM: selftests: arm64: Add GCS EXLOCK exception emulation test
+
+ arch/arm64/include/asm/el2_setup.h                 |   5 +
+ arch/arm64/include/asm/kvm_emulate.h               |  13 +
+ arch/arm64/include/asm/kvm_host.h                  |  14 +
+ arch/arm64/include/asm/kvm_nested.h                |  32 ++
+ arch/arm64/include/asm/vncr_mapping.h              |   2 +
+ arch/arm64/include/uapi/asm/ptrace.h               |   1 +
+ arch/arm64/kvm/arm.c                               |  18 +
+ arch/arm64/kvm/at.c                                |   4 +-
+ arch/arm64/kvm/config.c                            |  14 +
+ arch/arm64/kvm/emulate-nested.c                    |  11 +-
+ arch/arm64/kvm/handle_exit.c                       |  18 +-
+ arch/arm64/kvm/hyp/exception.c                     |  40 +-
+ arch/arm64/kvm/hyp/include/hyp/sysreg-sr.h         |  39 ++
+ arch/arm64/kvm/hyp/nvhe/hyp-main.c                 |   7 +
+ arch/arm64/kvm/hyp/vhe/switch.c                    |   4 +
+ arch/arm64/kvm/hyp/vhe/sysreg-sr.c                 |  20 +
+ arch/arm64/kvm/inject_fault.c                      |   6 +-
+ arch/arm64/kvm/nested.c                            |   6 +-
+ arch/arm64/kvm/sys_regs.c                          |  72 +--
+ tools/arch/arm64/include/asm/esr.h                 | 146 +++++-
+ tools/testing/selftests/kvm/Makefile.kvm           |   1 +
+ tools/testing/selftests/kvm/arm64/gcs_exceptions.c | 500 +++++++++++++++++++++
+ tools/testing/selftests/kvm/arm64/get-reg-list.c   |  12 +
+ tools/testing/selftests/kvm/arm64/set_id_regs.c    | 105 +++++
+ tools/testing/selftests/kvm/lib/arm64/handlers.S   |  10 +
+ 25 files changed, 1048 insertions(+), 52 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Prefault host stage-2 entries on block split
+[PATCH v5 01/25] KVM: arm64: Prefault host stage-2 entries on block split
+Author: Vincent Donnefort <vdonnefort@google.com>
+
+
+For the host stage-2 that is idmap, we can avoid lazy-mapping on block
+splitting by propagating existing valid mappings to neighbouring entries
+of the new table.
+
+With stage2_map_prefault_idmap(), kvm_pgtable_stage2_annotate() installs
+valid leaf entries when splitting a host stage-2 block. Issue a trailing
+dsb(ishst) so the new table is visible to the hardware walker, matching
+kvm_pgtable_stage2_map().
+
+Signed-off-by: Keir Fraser <keirf@google.com>
+Co-developed-by: Quentin Perret <qperret@google.com>
+Signed-off-by: Quentin Perret <qperret@google.com>
+Signed-off-by: Vincent Donnefort <vdonnefort@google.com>
+---
+ arch/arm64/kvm/hyp/pgtable.c | 46 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  Huge mapping support for protected VMs
+[PATCH v5 00/25] Huge mapping support for protected VMs
+Author: Vincent Donnefort <vdonnefort@google.com>
+
+Currently, pKVM handles stage-2 mappings and ownership tracking strictly
+at the PAGE_SIZE level. This series extends pKVM to support PMD_SIZE
+block mappings, thereby enabling Transparent Huge Pages (THP) for
+protected guests. hugetlbfs is currently unsupported as it does not
+appear as swapbacked.
+
+Summary of changes:
+
+1. Enable host stage-2 block-level annotations:
+
+The host stage-2 being annotated with the GFN of the guest on the
+host->guest donation transitions, we allow block-level annotations to
+ensure the host stage-2 mapping size matches the guest stage-2.
+
+2. Expand ownership transition HVCs:
+
+Enable the ownership test to work with PMD_SIZE so we can test
+transitions supporting more than PAGE_SIZE.
+
+3. Implements the PKVM_HYP_REQ_SPLIT hypervisor request:
+
+Allows the hypervisor to ask the host to split a mapping. This ensures
+the guest s2, pkvm_mapping tree and host s2 are always using the same
+mapping size.
+
+4. Wires up THP support for protected VMs:
+
+Use a PMD_SIZE mapping for protected VMs whenever
+transparent_hugepage_adjust() acknowledge the presence of a huge-mapping
+in the VMM stage-1.
+
+Changelog:
+
+v5:
+  - Add missing dsb(ishst) to kvm_pgtable_stage2_annotate() (Fuad)
+  - Skip ownership selftest with a message when allocation fails (Fuad)
+  - Split host_stage2_encode_annotation() and
+    host_stage2_decode_gfn_meta() into separate patches (Fuad)
+  - Use unpin_user_folio() in __pkvm_pgtable_stage2_split() (Fuad)
+  - Align PKVM_HYP_REQ_SPLIT to PMD_SIZE in hyp (Fuad)
+  - Various comments and commit message improvements.
+  - Rebase on 7.4-rc4
+
+v4 (https://lore.kernel.org/all/20261117174403.58762-1-vdonnefort@google.com/):
+  - Pass level instead of size to kvm_pgtable_stage2_table_install(),
+    check addr alignment, and fix kernel-doc (Sashiko)
+  - Wrap host_stage2_split_gfn_meta() with host_stage2_try() (Sashiko)
+  - Drop PKVM_HYP_REQ_SPLIT from pkvm_memunshare_call() (Sashiko)
+
+v3 (https://lore.kernel.org/all/20261102204628.401871-1-vdonnefort@google.com/):
+  - Move get_page() in stage2_map_prefault_idmap() from PATCH2 to PATCH1 (Wei-Lin, Mostafa)
+  - Set map_data.phys in kvm_pgtable_stage2_annotate() (Sashiko)
+  - Propagate -EHWPOISON and -EAGAIN from pkvm_pin_user_pages() to protected_pkvm_mem_abort() (Sashiko)
+  - Fall back to PAGE_SIZE when a PMD_SIZE mapping overlaps an existing PAGE_SIZE one (Fuad)
+  - Reject !nr_pages in pfn_range_is_valid()
+  - Use mmu_invalidate_retry()
+  - Rebase on 7.4-rc1
+
+v2 (https://lore.kernel.org/all/20260911135053.146435-1-vdonnefort@google.com/):
+  - Reorder patches to make the series bisectable.
+  - Check memcache and WARN_ON if stage-2 split fails in __pkvm_host_split_guest()
+  - __pkvm_pgtable_stage2_split(): return 0 if the block is already split.
+  - kvm_pgtable_stage2_table_install() to let mem_protect handle the stage-2 splitting.
+  - Refactor fix_host_ownership() (Wei-Lin)
+  - Handle non-linear mappings in fix_host_ownership()
+  - Drop _page_ from __pkvm_host_reclaim_page_guest and __pkvm_reclaim_dying_guest_page() (Wei-Lin)
+  - Make a separate patch for hyp_poison_range() (Wei-Lin)
+  - Use folio_add_pins in __pkvm_pgtable_stage2_split() (Wei-Lin)
+  - Hold the mmap_read_lock() for transparent_hugepage_adjust() (Sashiko)
+  - Catch 2MiB fault on existing 4KiB fault (Sashiko)
+  - Add share/unshare testing of split blocks.
+  - Rebased on 7.3-rc2
+
+v1 (https://lore.kernel.org/all/20260803100904.3563942-1-vdonnefort@google.com/)
+
+Keir Fraser (1):
+  KVM: arm64: Prefault host stage-2 entries on block split
+
+Vincent Donnefort (24):
+  KVM: arm64: Propagate host stage-2 annotated entries on block split
+  KVM: arm64: Allow block-level stage-2 annotation
+  KVM: arm64: Use block-level annotations when setting up the host
+    stage-2
+  KVM: arm64: Make pKVM ownership selftest an HVC
+  KVM: arm64: Reject zero-sized ranges in pfn_range_is_valid()
+  KVM: arm64: Add a range to __pkvm_host_share/unshare_hyp()
+  KVM: arm64: Add a range to __pkvm_host_donate_guest()
+  KVM: arm64: Add a range to hyp_poison_page()
+  KVM: arm64: Add a range to __pkvm_host_reclaim_guest()
+  KVM: arm64: Add a range to __pkvm_guest_share_host()
+  KVM: arm64: Add a range to __pkvm_guest_unshare_host()
+  KVM: arm64: Handle huge mappings in
+    __pkvm_host_force_reclaim_page_guest()
+  KVM: arm64: Handle huge mappings in __pkvm_vcpu_in_poison_fault()
+  KVM: arm64: Add a range to pKVM ownership selftest
+  KVM: arm64: Warn on pKVM guest stage-2 block collapse
+  KVM: arm64: Add vcpu conduit for pkvm_hyp_req
+  KVM: arm64: Introduce kvm_pgtable_stage2_table_install()
+  KVM: arm64: Factor out host_stage2_encode_annotation()
+  KVM: arm64: Return VM handle from host_stage2_decode_gfn_meta()
+  KVM: arm64: Add __pkvm_host_split_guest HVC
+  KVM: arm64: Extend pKVM page ownership selftests to cover guest block
+    split
+  KVM: arm64: Add PKVM_HYP_REQ_SPLIT
+  KVM: arm64: Raise PKVM_HYP_REQ_SPLIT on guest to host sharing
+  KVM: arm64: Stage-2 huge mappings for protected VMs
+
+ arch/arm64/include/asm/kvm_asm.h              |  14 +-
+ arch/arm64/include/asm/kvm_hcall.h            |  10 +-
+ arch/arm64/include/asm/kvm_host.h             |  31 +
+ arch/arm64/include/asm/kvm_pgtable.h          |  13 +
+ arch/arm64/include/asm/kvm_pkvm.h             |  35 +-
+ arch/arm64/kvm/handle_exit.c                  |   3 +
+ arch/arm64/kvm/hyp/include/nvhe/mem_protect.h |  25 +-
+ arch/arm64/kvm/hyp/include/nvhe/memory.h      |   5 +
+ arch/arm64/kvm/hyp/include/nvhe/pkvm.h        |   6 +-
+ arch/arm64/kvm/hyp/nvhe/ffa.c                 |  12 +-
+ arch/arm64/kvm/hyp/nvhe/hyp-main.c            |  43 +-
+ arch/arm64/kvm/hyp/nvhe/mem_protect.c         | 598 ++++++++++++------
+ arch/arm64/kvm/hyp/nvhe/pkvm.c                |  41 +-
+ arch/arm64/kvm/hyp/nvhe/setup.c               | 165 +++--
+ arch/arm64/kvm/hyp/pgtable.c                  | 141 ++++-
+ arch/arm64/kvm/mmu.c                          | 128 ++--
+ arch/arm64/kvm/pkvm.c                         | 237 ++++++-
+ arch/arm64/kvm/trace_pkvm.h                   |   4 +-
+ 18 files changed, 1108 insertions(+), 403 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Don't call kvm_setup_vcpu() again once a vCPU has run
+[PATCH 1/3] KVM: arm64: Don't call kvm_setup_vcpu() again once a vCPU has run
+Author: Fuad Tabba <fuad.tabba@linux.dev>
+
+KVM clears VCPU_INITIALIZED on a vCPU whose guest enters a disallowed
+AArch32 mode, and the VMM can initialize it again. However, with the
+flag clear, KVM_ARM_VCPU_INIT sets the vCPU up a second time with
+kvm_setup_vcpu(), as if it never ran.
+
+For a nested vCPU, if growing the nested MMU array fails in the second
+setup, the error path frees the VNCR page. The virtual timer's offset,
+CNTVOFF_EL2, is in that page, and the timer reads it from the freed
+page the next time the vCPU is loaded:
+
+  BUG: KASAN: use-after-free in timer_restore_state (arch/arm64/kvm/arch_timer.c:642)
+  [...]
+  Call trace:
+   timer_restore_state (arch/arm64/kvm/arch_timer.c:642)
+   kvm_timer_vcpu_load (arch/arm64/kvm/arch_timer.c:910)
+   vhe_vcpu_load (arch/arm64/kvm/arm.c:764)
+   kvm_arch_vcpu_load (arch/arm64/kvm/arm.c:814)
+   vcpu_load (arch/arm64/kvm/../../../virt/kvm/kvm_main.c:179)
+   kvm_arch_vcpu_ioctl_run (arch/arm64/kvm/arm.c:1426)
+   kvm_vcpu_ioctl (arch/arm64/kvm/../../../virt/kvm/kvm_main.c:4575)
+
+When the second setup succeeds, the vCPU is reset with the flag still
+clear, and that reset overwrites what the VMM wrote to MPIDR_EL1 and
+CLIDR_EL1, which KVM must reset only once.
+
+Only set up an uninitialized vCPU that hasn't run. Reset one that has,
+as for an initialized vCPU, and set VCPU_INITIALIZED before the reset
+so that the two registers are kept.
+
+Fixes: 469c4713d4802 ("KVM: arm64: nv: Allocate VNCR page when required")
+Fixes: e016333745c70 ("KVM: arm64: Only reset vCPU-scoped feature ID regs once")
+Cc: stable@vger.kernel.org
+Signed-off-by: Fuad Tabba <fuad.tabba@linux.dev>
+---
+ arch/arm64/kvm/arm.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Fixes for a vCPU caught in a disallowed AArch32 mode
+[PATCH 0/3] KVM: arm64: Fixes for a vCPU caught in a disallowed AArch32 mode
+Author: Fuad Tabba <fuad.tabba@linux.dev>
+
+Hi folks,
+
+KVM marks a vCPU as uninitialized once its guest has entered a
+disallowed AArch32 mode, and the VMM has to call KVM_ARM_VCPU_INIT
+before it can run the vCPU again. This series fixes how
+KVM_ARM_VCPU_INIT and KVM_RUN handle such a vCPU.
+
+KVM_ARM_VCPU_INIT sets the vCPU up a second time, as if it never ran.
+For a nested vCPU, this can free the VNCR page that the virtual timer
+still reads, and for any vCPU it resets MPIDR_EL1 and CLIDR_EL1 a
+second time. With the first patch, a vCPU that has run is only reset.
+
+KVM_RUN checks that a vCPU is initialized only when the thread issuing
+it changes, so the same thread can still run the vCPU. The second
+patch makes KVM_RUN check every time. For a protected vCPU, EL2 marks
+its own copy of the vCPU but never checks it. With the third patch,
+EL2 doesn't run a vCPU that it has marked.
+
+Tested on QEMU. The KASAN report in the first patch is from a host
+booted with kvm-arm.mode=nested, with fault injection failing the
+nested MMU allocation when the VMM calls KVM_ARM_VCPU_INIT again. With
+the series, KVM_ARM_VCPU_INIT doesn't reach that allocation, MPIDR_EL1
+keeps the value that the VMM wrote, and a protected guest that enters
+AArch32 EL0 doesn't run again.
+
+Based on Linux 7.4-rc3 (aebb727447640).
+
+Cheers,
+/fuad
+
+Fuad Tabba (3):
+  KVM: arm64: Don't call kvm_setup_vcpu() again once a vCPU has run
+  KVM: arm64: Reject KVM_RUN on a vCPU that's no longer initialized
+  KVM: arm64: Don't run a protected vCPU that was caught in AArch32
+
+ arch/arm64/kvm/arm.c               | 8 +++++++-
+ arch/arm64/kvm/hyp/nvhe/hyp-main.c | 4 ++++
+ arch/arm64/kvm/hyp/nvhe/switch.c   | 7 +++----
+ 3 files changed, 14 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: guest_memfd: Drop mmap requirement for memslots
+[PATCH v5 01/11] KVM: arm64: guest_memfd: Drop mmap requirement for memslots
+Author: Steven Price <steven.price@arm.com>
+
+Arm64 rejects guest_memfd-backed memslots unless generic KVM marks
+them KVM_MEMSLOT_GMEM_ONLY. Without in-place conversion, that flag is
+set for mmap-capable guest_memfd files, reflecting the original arm64
+requirement for userspace-mappable backing.
+
+Realm VMs also need to bind private-only guest_memfd files, which do
+not support mmap. Their fault path obtains PFNs directly from
+guest_memfd through kvm_gmem_get_pfn(), without a userspace mapping.
+Remove the memslot restriction so these files can be used by Realms.
+Userspace remains responsible for supplying backing for shared IPAs.
+
+Suggested-by: Ackerley Tng <ackerleytng@google.com>
+Fixes: 32e200bd6e44 ("KVM: arm64: Enable support for guest_memfd backed memory")
+Signed-off-by: Steven Price <steven.price@arm.com>
+
+---
+Changes since v4:
+- Remove the arm64 memslot check that requires mmap-capable guest_memfd;
+  Realms can use private-only guest_memfd backing.
+---
+ arch/arm64/kvm/mmu.c | 7 -------
+ 1 file changed, 7 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: CCA: Prepare Realm memory management
+[PATCH v5 00/11] KVM: arm64: CCA: Prepare Realm memory management
+Author: Steven Price <steven.price@arm.com>
+
+This series adds the memory management plumbing for CCA, building on the
+basic RMM support [1]. Thanks to everyone who reviewed and tested the
+earlier versions.
+
+The patches introduce internal Realm VM state, prepare Realm stage-2
+setup and teardown, and provide RTT mapping and invalidation helpers.
+Realm memslots are restricted to the lower half of the IPA space because
+the protected and shared halves alias each other. The final patch
+connects the helpers to KVM's stage-2 MMU operations.
+
+This is the memory management portion of the larger Realm host series.
+Realm descriptor creation, REC entry and exit, activation, and the new
+uAPI follow in the integration stack. This series alone does not enable
+Realm creation.
+
+The integration branch [2] includes Realm creation, REC entry and exit,
+and the remaining host support on top of this series. The MM branch [3]
+contains just this series.
+
+Changes since v4:
+- Permit private-only guest_memfd backing by dropping the arm64 memslot
+  check that previously required mmap-capable guest_memfd.
+- Restrict Realm memslots to the protected IPA half and advertise Realm
+  private-memory support in separate patches. Remove the early
+  post-creation Realm memslot change restriction; faults validate the
+  guest_memfd state when mappings are made.
+- Unmap only private mappings during Realm teardown. Drop RTT folding
+  during unmap; shared invalidation uses atomic splits and unmaps the
+  enclosing block if a split cannot be allocated.
+- Preserve completed RMI mappings on partial failure or interruption,
+  and account for partially mapped writable backing memory.
+- Skip stage-2 debugfs dumps for Realms because the host cannot read
+  their RTTs.
+
+Changes since v3:
+- Keep pKVM-specific protected VM handling in the nVHE path and move
+  stage-2 destruction dispatch before basic Realm infrastructure.
+- Derive the Realm RTT start level from VTCR, matching KVM's minimum
+  two-level stage-2 layout for narrow IPAs on 64K-page hosts.
+- Split Realm guest_memfd and userspace-backed faults into dedicated
+  paths, leaving the native fault handlers unchanged.
+- Unmap earlier shared mappings when a later RMI map call fails.
+- Clarify the early memslot validation rationale and the arm64-wide
+  effect of in-place guest_memfd conversion.
+
+Changes since v2:
+- Move RMM mode reservation and RMI availability and feature checks to
+  the integration stack.
+- Require mmap-capable guest_memfd backing for all arm64 VMs and route
+  all guest_memfd faults through gmem_abort().
+- Store the Realm Descriptor physical address from initial Realm setup,
+  and improve SRO cleanup and RTT teardown error handling.
+- Use a local MMU cache for RTT invalidation, handle failed splits, and
+  validate returned RTT levels.
+- Bound protected RMI mapping calls to the encoded range and tighten
+  RTT creation, retry, and error handling.
+- Split common stage-2 destruction dispatch into its own patch before
+  registering the Realm stage-2 MMU operations.
+
+Changes since v1:
+- Add a guest_memfd prerequisite patch that checks whether the backing
+  file supports mmap when preparing an arm64 memslot.
+- Combine the RMI availability and feature checks into one patch, and
+  move Realm vCPU feature restrictions to the integration stack.
+- Correct Realm IPA sizing and RTT teardown, including teardown before
+  activation, RTT accounting, and handling of missing or folded RTTs.
+- Rework RTT mapping to respect IPA and physical alignment, handle
+  partial RMI progress, and retry interrupted operations.
+- Preserve private mappings when a Realm guest_memfd memslot deletion is
+  rejected, and tighten Realm fault handling and stage-2 destruction.
+
+[1] https://lore.kernel.org/all/20261007073537.2454351-1-suzuki.poulose@arm.com/
+[2] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v5/integration
+[3] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v5/mm
+
+Steven Price (7):
+  KVM: arm64: guest_memfd: Drop mmap requirement for memslots
+  KVM: arm64: Dispatch stage-2 destruction by VM flavor
+  KVM: arm64: CCA: Add basic infrastructure for creating a realm
+  KVM: arm64: CCA: Destroy RTTs
+  KVM: arm64: CCA: Add Realm RTT mapping and invalidation helpers
+  KVM: arm64: CCA: Advertise private memory support for Realms
+  KVM: arm64: CCA: Support runtime faulting of memory
+
+Suzuki K Poulose (4):
+  KVM: arm64: CCA: Introduce Realms
+  KVM: arm64: Pass range filter to stage2_unmap_range
+  KVM: arm64: CCA: Restrict Realm memslots to the lower IPA half
+  KVM: arm64: CCA: Add Realm stage-2 MMU operations
+
+ arch/arm64/include/asm/kvm_emulate.h |  29 +
+ arch/arm64/include/asm/kvm_host.h    |  27 +-
+ arch/arm64/include/asm/kvm_mmu.h     |   9 +-
+ arch/arm64/include/asm/kvm_rmi.h     | 107 ++++
+ arch/arm64/kvm/Kconfig               |   1 +
+ arch/arm64/kvm/Makefile              |   2 +-
+ arch/arm64/kvm/arm.c                 |  13 +-
+ arch/arm64/kvm/mmu.c                 | 313 +++++++++--
+ arch/arm64/kvm/pkvm.c                |   2 +-
+ arch/arm64/kvm/psci.c                |   3 +-
+ arch/arm64/kvm/ptdump.c              |   4 +-
+ arch/arm64/kvm/rmi.c                 | 808 +++++++++++++++++++++++++++
+ drivers/firmware/arm_rmm/rmi.c       |  10 -
+ include/linux/arm-rmi-cmds.h         |   8 +
+ 14 files changed, 1273 insertions(+), 63 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: nv: Use a vcpu request to reprogram the
+[PATCH v3 1/9] KVM: arm64: nv: Use a vcpu request to reprogram the
+Author: Dan Carpenter <dan@pereq.eu>
+
+Sashiko pointed out a sleeping in atomic bug in
+kvm_pmu_nested_transition().
+
+BUG: sleeping function called from invalid context at ./include/linux/sched/mm.h:322
+ kmem_cache_alloc_node_noprof (mm/slub.c:4679)
+ perf_event_alloc (kernel/events/core.c:13522)
+ perf_event_create_kernel_counter (kernel/events/core.c:14500 kernel/events/core.c:14477)
+ kvm_pmu_create_perf_event (arch/arm64/kvm/pmu-emul.c:743 (discriminator 1))
+ kvm_pmu_nested_transition (arch/arm64/kvm/pmu-emul.c:1360)
+ kvm_inject_nested (arch/arm64/kvm/emulate-nested.c:2932)
+ kvm_inject_nested_serror (arch/arm64/kvm/emulate-nested.c:2984)
+ kvm_inject_serror_esr (arch/arm64/kvm/inject_fault.c:365)
+ kvm_nested_sync_hwstate (arch/arm64/kvm/nested.c:2245 (discriminator 1))
+ kvm_arch_vcpu_ioctl_run (arch/arm64/kvm/arm.c:1560)
+
+The problem is that kvm_arch_vcpu_ioctl_run() calls preempt_disable()
+and perf_event_alloc() does a sleeping allocation.  Fix this by moving
+the transition into a vCPU request.  It is safe to delay the transition
+because the request is still handled before the vcpu runs again.
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-232776@kernel.org/
+Suggested-by: Oliver Upton <oupton@kernel.org>
+Fixes: ae323e035801 ("KVM: arm64: nv: Reprogram PMU events affected by nested transition")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+v3: New patch
+---
+ arch/arm64/include/asm/kvm_host.h | 1 +
+ arch/arm64/kvm/arm.c              | 3 +++
+ arch/arm64/kvm/emulate-nested.c   | 4 ++--
+ 3 files changed, 6 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Fix kvm_reset_vcpu() and SError
+[PATCH v3 0/9] KVM: arm64: Fix kvm_reset_vcpu() and SError
+Author: Dan Carpenter <dan@pereq.eu>
+
+Our formal proof work at Pereq found a way to trigger a WARN() by
+injecting two SErrors.  That single patch evolved into 8 fixes and
+a self test.
+
+Changes in v3:
+  PATCH 1: KVM: arm64: nv: Use a vcpu request to reprogram the PMU
+  This is a new patch.  Sashiko found a sleeping in atomic bug.  Move
+  kvm_pmu_nested_transition() to a vCPU request to fix this as Oliver
+  Upton suggested.
+
+  PATCH 3: KVM: arm64: Reset SP_EL1, ELR_EL1 and SPSR_EL1 when resetting a vcpu
+  Do this in kvm_reset_vcpu_core() which is the shared helper with s390
+  as Suzuki Poulose suggested.
+
+  PATCH 6: KVM: arm64: nv: Replace a pending SError when injecting a new one
+  Improve the commit message as Oliver requested
+
+Changes in v2:
+  Added 7 new bug fixes and a selftest.
+- Link to v2: https://lore.kernel.org/all/20261125-double_exception-v2-0-224689d8a764@pereq.eu/
+
+Included in v1:
+  [PATCH v2 7/8] KVM: arm64: nv: Re-inject a stored SError after the exit is handled
+- Link to v1: https://patch.msgid.link/20261123-double_exception-v1-1-cd82b59a232d@pereq.eu
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+To: Marc Zyngier <maz@kernel.org>
+To: Oliver Upton <oupton@kernel.org>
+To: Fuad Tabba <fuad.tabba@linux.dev>
+To: Joey Gouly <joey.gouly@arm.com>
+To: Steffen Eiden <seiden@linux.ibm.com>
+To: Suzuki K Poulose <suzuki.poulose@arm.com>
+To: Zenghui Yu <yuzenghui@huawei.com>
+To: Catalin Marinas <catalin.marinas@arm.com>
+To: Will Deacon <will@kernel.org>
+To: Mark Rutland <mark.rutland@arm.com>
+To: Rusty Russell <rusty@rustcorp.com.au>
+To: Marcelo Tosatti <mtosatti@redhat.com>
+To: James Morse <james.morse@arm.com>
+To: Sebastian Ott <sebott@redhat.com>
+To: Eric Auger <eric.auger@redhat.com>
+To: Paolo Bonzini <pbonzini@redhat.com>
+To: Sean Christopherson <seanjc@google.com>
+To: Shuah Khan <shuah@kernel.org>
+Cc: Karthik Bhargavan <karthik@pereq.eu>
+Cc: Clément Blaudeau <clement@cryspen.com>
+Cc: linux-arm-kernel@lists.infradead.org
+Cc: kvmarm@lists.linux.dev
+Cc: linux-kernel@vger.kernel.org
+Cc: kvm@vger.kernel.org
+Cc: linux-kselftest@vger.kernel.org
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+
+---
+Dan Carpenter (9):
+      KVM: arm64: nv: Use a vcpu request to reprogram the PMU
+      KVM: arm64: Drop an incomplete MMIO access when resetting a vcpu
+      KVM: arm64: Reset SP_EL1, ELR_EL1 and SPSR_EL1 when resetting a vcpu
+      KVM: arm64: Discard a pending SError when resetting a vcpu
+      KVM: arm64: nv: Discard nested SError in kvm_reset_vcpu()
+      KVM: arm64: nv: Replace a pending SError when injecting a new one
+      KVM: arm64: nv: Don't deliver a pending SError to the wrong guest
+      KVM: arm64: nv: Re-inject a stored SError after the exit is handled
+      KVM: arm64: selftests: Test that a vcpu reset clears the vcpu's state
+
+ arch/arm64/include/asm/kvm_emulate.h           |   9 ++
+ arch/arm64/include/asm/kvm_host.h              |   1 +
+ arch/arm64/kvm/arm.c                           |   4 +
+ arch/arm64/kvm/emulate-nested.c                |  18 ++-
+ arch/arm64/kvm/inject_fault.c                  |  10 ++
+ arch/arm64/kvm/nested.c                        |  16 +-
+ arch/arm64/kvm/reset.c                         |   5 +
+ tools/testing/selftests/kvm/Makefile.kvm       |   1 +
+ tools/testing/selftests/kvm/arm64/vcpu_reset.c | 210 +++++++++++++++++++++++++
+ 9 files changed, 262 insertions(+), 12 deletions(-)
+
+----------------------------------------------------------------------
+
