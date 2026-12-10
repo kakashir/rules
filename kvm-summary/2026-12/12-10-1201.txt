@@ -1,0 +1,1895 @@
+
+On /root/mail/repo:
+From e3559baf30 to 9464029f87
+KVM mailing list update from e3559baf30 to 9464029f87
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     25 linaro.org
+     24 google.com
+     11 gmail.com
+      8 redhat.com
+      8 kernel.org
+      5 nvidia.com
+      5 kernel.dk
+      3 intel.com
+      1 linux.ibm.com
+      1 jamessawyer.co.uk
+      1 isoftstone.com
+      1 huawei.com
+      1 hotmail.com
+      1 cmss.chinamobile.com
+
+Top 15 contributors (Based on Email Body)
+
+     20  Jean-Philippe Brucker <jean-philippe@linaro.org>
+     13  James Houghton <jthoughton@google.com>
+      9  Ackerley Tng <ackerleytng@google.com>
+      7  Christian Brauner <brauner@kernel.org>
+      6  Paolo Bonzini <pbonzini@redhat.com>
+      5  Jens Axboe <axboe@kernel.dk>
+      5  Jason Gunthorpe <jgg@nvidia.com>
+      4  Mathieu Poirier <mathieu.poirier@linaro.org>
+      4  Jia Jia <physicalmtea@gmail.com>
+      4  Gokul K <gokul02k@gmail.com>
+      3  Chao Gao <chao.gao@intel.com>
+      2  Vaibhav Vishal <vvishal@redhat.com>
+      1  Zhuoqian Lyu <nishikinor@gmail.com>
+      1  Yi Yang <yiyang13@huawei.com>
+      1  Wei Wang <wei.w.wang@hotmail.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: debugfs: fix use-after-free in kvm_debugfs_release()
+[PATCH] KVM: debugfs: fix use-after-free in kvm_debugfs_release()
+Author: Yi Yang <yiyang13@huawei.com>
+
+kvm_create_vm_debugfs() allocates each kvm_stat_data and publishes it with
+debugfs_create_file() in the same loop.  A published file can be opened
+right away, and its inode->i_private then points at that stat_data, so if a
+later kzalloc() fails the error path frees objects that userspace already
+holds a reference to.  debugfs calls ->release() unconditionally, so
+closing such a file dereferences freed memory in kvm_debugfs_release():
+
+  BUG: KASAN: slab-use-after-free in kvm_debugfs_release+0x110/0x114
+  Read of size 8 at addr ffff00000fab1bc0 by task repro/69
+
+  Call trace:
+   kvm_debugfs_release+0x110/0x114
+   full_proxy_release+0x94/0x124
+   __fput+0x280/0x8b8
+   __arm64_sys_close+0x70/0xc0
+
+  Allocated by task 68:
+   __kmalloc_cache_noprof+0x16c/0x3e0
+   kvm_dev_ioctl+0xedc/0x12d0
+
+  Freed by task 68:
+   kfree+0x124/0x418
+   kvm_destroy_vm_debugfs+0x108/0x1c4
+   kvm_dev_ioctl+0xb24/0x12d0
+
+  The buggy address belongs to the object at ffff00000fab1bc0
+   which belongs to the cache kmalloc-cg-32 of size 32
+
+kvm_get_kvm_safe() only protects the struct kvm, and debugfs_file_get()
+only covers ->open(), never an already open file's ->release().
+
+Allocate every stat_data up front and only publish it once all of the
+allocations have succeeded, so that every failure point precedes any
+publication.
+
+As a defense-in-depth measure, also clear ->debugfs_dentry and
+->debugfs_stat_data on teardown, so that an accidental repeated call
+cannot free the same objects twice.
+
+Fixes: b74ed7a68ec1 ("KVM: Actually create debugfs in kvm_create_vm()")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yi Yang <yiyang13@huawei.com>
+---
+ virt/kvm/kvm_main.c | 23 ++++++++++++++++++-----
+ 1 file changed, 18 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86: Widen nr_reserved_ioapic_pins to u32 to avoid truncation
+[PATCH] KVM: x86: Widen nr_reserved_ioapic_pins to u32 to avoid truncation
+Author: Jim Mattson <jmattson@google.com>
+
+KVM_CAP_SPLIT_IRQCHIP validates cap->args[0] against KVM_MAX_IRQ_ROUTES
+(4096), but struct kvm_arch stores nr_reserved_ioapic_pins as a u8.  Values
+from 256 to 4096 silently wrap modulo 256, causing kvm_scan_ioapic_routes()
+to miss EOI interceptions for reserved IOAPIC pins.
+
+Widen kvm->arch.nr_reserved_ioapic_pins to u32 to match
+kvm_irq_routing_table.nr_rt_entries and KVM_MAX_IRQ_ROUTES, and replace
+min_t(u32, ...) with min() in kvm_scan_ioapic_routes().
+
+Fixes: b053b2aef25d ("KVM: x86: Add EOI exit bitmap inference")
+Signed-off-by: Jim Mattson <jmattson@google.com>
+---
+ arch/x86/include/asm/kvm_host.h | 2 +-
+ arch/x86/kvm/irq.c              | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  net: don't linger when no task waits for the close
+[PATCH 0/6] net: don't linger when no task waits for the close
+Author: Christian Brauner <brauner@kernel.org>
+
+With SO_LINGER a close waits for the peer on behalf of the task that
+closes the socket. The protocols know that nobody waits when the task
+is exiting and don't linger then. But the last reference to a socket
+can also be dropped by a kernel thread. And a kernel thread lingers.
+
+The worst case is the delayed_fput() work. It releases every file that
+a kernel thread or an interrupt dropped the last reference to. There's
+one such work for the whole system and it releases one file after the
+other. So when the AF_UNIX garbage collector purges a cycle of
+SCM_RIGHTS references that contains a TCP socket with SO_LINGER whose
+peer doesn't read, the work sits in sk_stream_wait_close() for the
+linger time that the user picked and no signal can end that. Meanwhile
+no other deferred fput on the system completes. An unprivileged user
+can set this up and AIO poll gets a socket there just as well. That's a
+DoS.
+
+It isn't limited to TCP. Everything that goes through inet_release()
+has it and so do Bluetooth, SMC, vsock and af_iucv.
+
+The same stall through the kTLS close flush is being fixed in [1]. That
+patch leaves SO_LINGER alone.
+
+So add sock_close_has_waiter() and use it wherever a close lingers. A
+kernel thread and an exiting task don't wait. Such a close behaves as if
+SO_LINGER wasn't set. For TCP, MPTCP and SCTP the data that is queued is
+still sent and a linger time of zero still aborts the connection. A task
+that calls close() lingers as before and so do io_uring workers. The
+last patch adds tests for all of that.
+
+I went through the in-kernel socket users. None of them wants a close
+that blocks. Where they touch SO_LINGER at all they clear it or set a
+linger time of zero.
+
+Everything but af_iucv was triggered and tested on unmodified kernels.
+The patches say how.
+
+A few notes:
+
+- SMC waits two seconds for its send buffer to drain even without
+  SO_LINGER. It skips that for an exiting task and with this series for
+  a kernel thread as well. Whatever is still in the send buffer may be
+  lost then. That's what an exiting task gets today.
+
+- af_iucv lingers for an exiting task, too. With this series it doesn't
+  anymore. It still waits for up to IUCV_DISCONN_TIMEOUT as it does
+  without SO_LINGER. I didn't touch that default as I can't test
+  af_iucv. That patch is only compile tested.
+
+- Some protocols wait in their release for other reasons than SO_LINGER,
+  e.g., L2CAP for acks in ERTM mode, TIPC for a congested connection,
+  CAN isotp and j1939 for a transfer to finish. I left those alone.
+  They hold up the delayed_fput() work as well but that's a different
+  problem. But that also should be fixed.
+
+[1]: https://lore.kernel.org/20261207-ktls-close-v3-v3-1-45861e42ea9f@certik.com
+
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+---
+Christian Brauner (6):
+      net: don't linger when no task waits for the close
+      Bluetooth: don't linger when no task waits for the close
+      net/smc: don't wait when no task waits for the close
+      vsock/virtio: don't linger when no task waits for the close
+      net/iucv: don't linger when no task waits for the close
+      selftests: net: test who waits for a close with SO_LINGER
+
+ include/net/sock.h                      |  10 +
+ net/bluetooth/iso.c                     |   4 +-
+ net/bluetooth/l2cap_sock.c              |   2 +-
+ net/bluetooth/rfcomm/sock.c             |   2 +-
+ net/bluetooth/sco.c                     |   4 +-
+ net/ipv4/af_inet.c                      |   7 +-
+ net/iucv/af_iucv.c                      |   2 +
+ net/smc/smc_close.c                     |   4 +-
+ net/vmw_vsock/virtio_transport_common.c |   2 +-
+ tools/testing/selftests/net/.gitignore  |   1 +
+ tools/testing/selftests/net/Makefile    |   1 +
+ tools/testing/selftests/net/so_linger.c | 557 ++++++++++++++++++++++++++++++++
+ 12 files changed, 583 insertions(+), 13 deletions(-)
+
+----------------------------------------------------------------------
+
+Exist: [PATCH 0/6] net: don't linger when no task waits for the close
+ Skip: [PATCH 1/6] net: don't linger when no task waits for the close
+New:  attestation: Start the new subsystem using tsm_report and mr
+[PATCH tsm v2 1/4] attestation: Start the new subsystem using tsm_report and mr
+Author: Jason Gunthorpe <jgg@nvidia.com>
+
+Create a basic starting point for drivers/attestation by moving the
+tsm_report and tsm_mr core code into drivers/attestation and revising the
+Documentation.
+
+The attestation subsystem is intended to support drivers for all Roots of
+Trust (ROTs), both local to the CPU and on-device ROTs accessed through
+SPDM. A well-known example of a ROT is a Trusted Platform Module, though
+many different specifications for much simpler ROTs now exist.
+
+In general, a ROT is a HW device that securely holds a private key, can
+generate signed evidence reflecting its current state, and often includes
+a measurement register system to create a tamper-proof log signed by its
+private key. Sophisticated ROTs may also provide functions like sealing.
+
+ROTs have become a significant security technology in the server space.
+They are used to ensure the supply chain has not been tampered with and
+to confirm directly that devices are running the expected, untampered
+firmware and software.
+
+tsm_report and tsm_mr each implement half of a ROT. tsm_mr allows
+manipulating the measurement registers that tsm_report produces signed
+evidence over. As things are restructured there will be one driver for
+the ROT, and the two uAPIs of report and mr will continue forward using
+that single driver.
+
+Ultimately the subsystem should encompass at least the following devices:
+ * A simplified TPM interface for quote and PCR extend
+ * AMD CC VM signed reports
+ * ARM CCA VM signed reports and REM measurement registers
+ * ARM FIRME bare metal signed reports
+ * Caliptra open source ROT
+ * Intel TDX CC VM signed reports and RTMR measurement registers
+ * SPDM protocol over PCIe DOE and other transports in bare metal
+ * "SPDM" evidence inside a CC guest using a TDISP device
+
+Reviewed-by: Jiri Pirko <jiri@nvidia.com>
+Signed-off-by: Jason Gunthorpe <jgg@nvidia.com>
+---
+ .../sysfs-devices-virtual-misc-tdx_guest      |  2 +-
+ Documentation/driver-api/attestation.rst      | 36 +++++++++++++++++++
+ Documentation/driver-api/coco/index.rst       | 10 ------
+ .../driver-api/coco/measurement-registers.rst | 12 -------
+ Documentation/driver-api/index.rst            |  2 +-
+ MAINTAINERS                                   |  4 +--
+ drivers/Kconfig                               |  2 ++
+ drivers/Makefile                              |  2 ++
+ drivers/attestation/Kconfig                   | 17 +++++++++
+ drivers/attestation/Makefile                  |  5 +++
+ .../{virt/coco/guest => attestation}/tsm-mr.c |  0
+ .../report.c => attestation/tsm-report.c}     |  0
+ drivers/virt/coco/Kconfig                     |  2 --
+ drivers/virt/coco/Makefile                    |  1 -
+ drivers/virt/coco/arm-cca-guest/Kconfig       |  2 +-
+ drivers/virt/coco/guest/Kconfig               | 16 ---------
+ drivers/virt/coco/guest/Makefile              |  4 ---
+ drivers/virt/coco/sev-guest/Kconfig           |  2 +-
+ drivers/virt/coco/tdx-guest/Kconfig           |  3 +-
+ samples/Kconfig                               |  3 +-
+ 20 files changed, 70 insertions(+), 55 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  Start building drivers/attestation
+[PATCH tsm v2 0/4] Start building drivers/attestation
+Author: Jason Gunthorpe <jgg@nvidia.com>
+
+Move tsm_report and tsm_mr, along with all their drivers, into
+drivers/attestation. There are no functional changes, but some modules
+are renamed to consistent attestation_* names.
+
+This largely just moves drivers/virt/coco/* stuff to drivers/attestation
+and makes some adjustments to have per-arch subdirectories to hold all the
+stuff. virt/coco was OK when this was only going to be used inside
+confidential VMs, but with the new coming needs for bare metal and host
+support under the same umbrella it isn't a good place to build an entire
+subsystem.
+
+The attestation subsystem is intended to support drivers for all Roots of
+Trust (ROTs), both local to the CPU and on-device ROTs accessed through
+SPDM. A well-known example of a ROT is a Trusted Platform Module, though
+many different specifications for much simpler ROTs now exist.
+
+The existing drivers are all for the ROTs integrated into confidential
+VMs. AMD, Intel and ARM each have an attestation ROT linked to their
+respective implementations.
+
+A following set of drivers, like ARM FIRME, will start to bring in non-TPM
+ROTs on bare metal systems. The kernel SPDM implementation will also live
+here and use the upcoming enhanced uAPI.
+
+Eventually we hope to provide a kernel multiplexer so that in-kernel
+users, like IMA, can access any attestation measurement register instead
+of being hardwired to use only the TPM.
+
+Several reorganization and cleanup passes will be needed after this to
+turn it into a well-formed subsystem.
+
+v2:
+ - Update TDX kconfig text
+ - Preserve sev-guest.ko module name in the unlikely case case someone is
+   using vmpck_id
+v1: https://patch.msgid.link/r/0-v1-56c8df81fd64+16c-att_start_jgg@nvidia.com
+
+Jason Gunthorpe (4):
+  attestation: Start the new subsystem using tsm_report and mr
+  attestation: Move the ARM Realm Token tsm_report driver
+  attestation: Move Intel TDX Guest tsm_report and mr driver
+  attestation: Move AMD SEV Guest tsm_report driver
+
+ .../sysfs-devices-virtual-misc-tdx_guest      |  2 +-
+ Documentation/driver-api/attestation.rst      | 36 +++++++++++++++++++
+ Documentation/driver-api/coco/index.rst       | 10 ------
+ .../driver-api/coco/measurement-registers.rst | 12 -------
+ Documentation/driver-api/index.rst            |  2 +-
+ MAINTAINERS                                   |  5 ++-
+ arch/x86/coco/tdx/tdx.c                       |  8 ++---
+ drivers/Kconfig                               |  2 ++
+ drivers/Makefile                              |  2 ++
+ drivers/attestation/Kconfig                   | 23 ++++++++++++
+ drivers/attestation/Makefile                  |  9 +++++
+ drivers/attestation/amd/Kconfig               | 15 ++++++++
+ drivers/attestation/amd/Makefile              |  2 ++
+ .../sev-guest => attestation/amd}/sev-guest.c |  2 +-
+ drivers/attestation/arm/Kconfig               | 12 +++++++
+ drivers/attestation/arm/Makefile              |  4 +++
+ .../main.c => attestation/arm/cca-guest.c}    |  2 +-
+ drivers/attestation/intel/Kconfig             | 13 +++++++
+ drivers/attestation/intel/Makefile            |  4 +++
+ .../intel}/tdx-guest.c                        |  4 +--
+ .../{virt/coco/guest => attestation}/tsm-mr.c |  0
+ .../report.c => attestation/tsm-report.c}     |  0
+ drivers/virt/coco/Kconfig                     |  8 -----
+ drivers/virt/coco/Makefile                    |  4 ---
+ drivers/virt/coco/arm-cca-guest/Kconfig       | 11 ------
+ drivers/virt/coco/arm-cca-guest/Makefile      |  4 ---
+ drivers/virt/coco/guest/Kconfig               | 16 ---------
+ drivers/virt/coco/guest/Makefile              |  4 ---
+ drivers/virt/coco/sev-guest/Kconfig           | 13 -------
+ drivers/virt/coco/sev-guest/Makefile          |  2 --
+ drivers/virt/coco/tdx-guest/Kconfig           | 12 -------
+ drivers/virt/coco/tdx-guest/Makefile          |  2 --
+ samples/Kconfig                               |  3 +-
+ tools/testing/selftests/tdx/config            |  2 +-
+ 34 files changed, 136 insertions(+), 114 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  linux-headers: Add RME related definitions
+[PATCH v7 01/24] [NOT-FOR-MERGE] linux-headers: Add RME related definitions
+Author: Mathieu Poirier <mathieu.poirier@linaro.org>
+
+
+This is a temporary patch intended for testing purposes only. It provides
+definitions related to supporting Realms by the QEMU-VMM.
+
+Signed-off-by: Jean-Philippe Brucker <jean-philippe@linaro.org>
+Signed-off-by: Mathieu Poirier <mathieu.poirier@linaro.org>
+---
+ linux-headers/linux/kvm.h | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  Add Realm support to QEMU-VMM
+[PATCH v7 00/24] Add Realm support to QEMU-VMM
+Author: Mathieu Poirier <mathieu.poirier@linaro.org>
+
+This patchset provides minimal functionality to start a Realm VM
+from an Arm RME capable host using the following command line:
+
+qemu-system-aarch64 \
+ -M confidential-guest-support=rme0,memory-backend=ram0 \
+ -object rme-guest,id=rme0 \
+ -object memory-backend-memfd,id=ram0,size=1G,share=on \
+ -cpu host -M virt -enable-kvm -M gic-version=3,its=on -nodefaults ..
+
+It is a refactoring of Jean-Philippe Brucker's initial work dating from a while
+back.  It is based on Steven Price's latest work [1] and the integration branch
+that comes with it.  It is also compatible with Michael Roth's third revision of
+his work on guest-memfd convert-in-place [2], rebased to QEMU master.
+
+It was tested on the QEMU SBSA machine.
+
+For convenience a repository is hosted here [3], along with the TF-A [4],
+RMM [5] and kernel [6].  Instructions to compile and run the entire stack are
+here [7].
+
+Of all the issues raised by Gavin in this post [8], only the last one, i.e (5),
+has yet to be addressed.  The other ones have either been fixed or commented on.
+
+[1]. https://lore.kernel.org/kvm/axLnQQFSSNMOM03U@FCCLS0092175.localdomain/T/#m5d3adf264c838d59a8a90750be171ffda90635db  
+[2]. https://lore.kernel.org/kvm/20261007134323.1606088-1-michael.roth@amd.com/
+[3]. https://gitlab.com/Linaro/cca-public/qemu/-/tree/upstream-v7?ref_type=heads 
+[4]. https://gitlab.com/Linaro/cca-public/tf-a/trusted-firmware-a/-/tree/cca/v13?ref_type=heads
+[5]. https://gitlab.com/Linaro/cca-public/rmm/-/tree/cca/v20?ref_type=heads
+[6]. https://gitlab.com/Linaro/cca-public/linux/-/tree/upstream-v7?ref_type=heads 
+[7]. https://gitlab.com/Linaro/cca-public/build-instructions 
+[8]. https://lore.kernel.org/kvm/20260903193611.1058589-1-mathieu.poirier@linaro.org/T/#ma596f1f403f045262a39cbddd796349eb7d02e63
+
+
+RFC v6: https://lore.kernel.org/kvm/20261109223110.1619504-1-mathieu.poirier@linaro.org/
+RFC v5: https://lore.kernel.org/kvm/20261002202026.1204110-1-mathieu.poirier@linaro.org/
+RFC v4: https://lore.kernel.org/kvm/20260903193611.1058589-1-mathieu.poirier@linaro.org/
+RFC v3: https://lore.kernel.org/kvm/20260825220101.3443954-1-mathieu.poirier@linaro.org/
+RFC v2: https://lore.kernel.org/kvm/20260728192630.240375-1-mathieu.poirier@linaro.org/
+RFC v1: https://lists.gnu.org/archive/html/qemu-devel/2026-07/msg02307.html
+
+Changes for V7:
+- Patch [14/24] is new, preventing the VMM from setting the virtual counter
+  register. 
+ 
+Jean-Philippe Brucker (20):
+  [NOT-FOR-MERGE] linux-headers: Add RME related definitions
+  target/arm: Add confidential guest support
+  target/arm/kvm: Split kvm_arch_get/put_registers
+  target/arm/kvm-rme: Initialize vCPU
+  target/arm/kvm: Create scratch Realm VM when requested
+  target/arm/kvm: Use kvm_vm_check_extension() where necessary
+  target/arm/kvm-rme: Keep track of images loaded in Realm memory
+  target/arm/cpu: Set number of breakpoints and watchpoints in KVM
+  target/arm/cpu: Set number of PMU counters in KVM
+  target/arm/cpu: Don't read Realm registers
+  hw/arm/virt: Set proper conduit method for Realms
+  hw/arm/virt: Embed Realm VM type with IPA address space
+  hw/arm/virt: Reserve one bit of guest physical address for RME
+  hw/arm/virt: Disable DTB randomness for confidential VMs
+  hw/arm/virt: Move virt_flash_create() to machvirt_init()
+  hw/arm/virt: Use RAM instead of flash for confidential guest firmware
+  target/arm/kvm-rme: Add DMA remapping for the shared memory region
+  docs/interop/firmware.json: Add arm-rme firmware feature
+  hw/arm/boot: Load DTB as is for confidential VMs
+  hw/arm/boot: Skip bootloader for confidential guests
+
+Lorenzo Pieralisi (1):
+  target/arm/kvm: Add support for PSCI 0.2 to 'features' flag
+
+Mathieu Poirier (3):
+  target/arm/kvm-rme: Add mechanic to initialize realms
+  target/arm/kvm-rme: Populate Realm with runtime images
+  target/arm/cpu: Don't adjust virtual counter for Realms
+
+ docs/interop/firmware.json                 |   5 +-
+ docs/system/arm/virt.rst                   |   9 +-
+ docs/system/confidential-guest-support.rst |   1 +
+ hw/arm/boot.c                              |  70 +++-
+ hw/arm/virt.c                              | 142 ++++++--
+ hw/core/loader.c                           |  24 ++
+ include/hw/arm/boot.h                      |   9 +
+ include/hw/arm/virt.h                      |   2 +-
+ include/hw/core/loader.h                   |  14 +
+ linux-headers/linux/kvm.h                  |  18 +-
+ qapi/qom.json                              |   1 +
+ target/arm/arm-qmp-cmds.c                  |   1 +
+ target/arm/cpu.c                           |   5 +
+ target/arm/cpu.h                           |   7 +
+ target/arm/cpu64.c                         | 135 +++++++
+ target/arm/kvm-rme.c                       | 395 +++++++++++++++++++++
+ target/arm/kvm-stub.c                      |   4 +
+ target/arm/kvm.c                           | 222 +++++++++++-
+ target/arm/kvm_arm.h                       |  10 +
+ target/arm/meson.build                     |   5 +-
+ 20 files changed, 1027 insertions(+), 52 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vhost: report the IOTLB file as writable in poll
+[PATCH v2 1/5] vhost: report the IOTLB file as writable in poll
+Author: Jens Axboe <axboe@kernel.dk>
+
+vhost_chr_poll() only ever reports EPOLLIN, for a pending IOTLB message.
+Writing an IOTLB message doesn't wait for anything, yet poll never says
+the file is writable. A caller that waits for EPOLLOUT before writing
+waits forever.
+
+io_uring is one such caller. The file doesn't have FMODE_NOWAIT set and
+isn't O_NONBLOCK, hence a write is only attempted once poll reports the
+file as writable. That never happens, and the write never completes.
+
+Always report EPOLLOUT, a write can always be done.
+
+Cc: "Michael S. Tsirkin" <mst@redhat.com>
+Cc: Jason Wang <jasowangio@gmail.com>
+Cc: "Eugenio Pérez" <eperezma@redhat.com>
+Cc: kvm@vger.kernel.org
+Cc: virtualization@lists.linux.dev
+Cc: netdev@vger.kernel.org
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+---
+ drivers/vhost/vhost.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  vhost, vduse: honor IOCB_NOWAIT
+[PATCH v2 0/5] vhost, vduse: honor IOCB_NOWAIT
+Author: Jens Axboe <axboe@kernel.dk>
+
+Hi,
+
+vhost-net and vhost-vsock IOTLB message reads and vduse request reads
+only look at O_NONBLOCK when deciding whether to wait. Treat
+IOCB_NOWAIT the same way and set FMODE_NOWAIT on the device files, so
+RWF_NOWAIT works and io_uring can attempt these reads inline rather
+than handing each one to io-wq.
+
+FMODE_NOWAIT covers writes as well. Patch 1 fixes poll never reporting
+the vhost IOTLB file as writable, which on its own keeps an io_uring
+write to it from ever completing. Patch 2 lets an IOTLB message write
+be done without waiting for the device and vq locks, and patches 3 and
+4 then honor IOCB_NOWAIT for both directions. A vduse write doesn't
+wait for anything as it is.
+
+Signed-off-by: Jens Axboe <axboe@kernel.dk>
+---
+Changes in v2:
+- New patch 1: report EPOLLOUT for the vhost IOTLB file
+- New patch 2: IOTLB message writes can be done with trylocks
+- vhost-net, vhost-vsock: honor IOCB_NOWAIT for writes too, rather than
+  have an IOCB_NOWAIT write wait for the device and vq locks (Sashiko)
+- Link to v1: https://patch.msgid.link/20261207-nowait-vhost-v1-0-229d49a6e670@kernel.dk
+
+---
+Jens Axboe (5):
+      vhost: report the IOTLB file as writable in poll
+      vhost: let an IOTLB message write be done without waiting
+      vhost-net: honor IOCB_NOWAIT for IOTLB messages
+      vhost/vsock: honor IOCB_NOWAIT for IOTLB messages
+      vduse: honor IOCB_NOWAIT when reading requests
+
+ drivers/vdpa/vdpa_user/vduse_dev.c |  4 +++-
+ drivers/vhost/net.c                |  6 ++++--
+ drivers/vhost/vdpa.c               |  2 +-
+ drivers/vhost/vhost.c              | 42 +++++++++++++++++++++++++++++++-------
+ drivers/vhost/vhost.h              |  2 +-
+ drivers/vhost/vsock.c              |  6 ++++--
+ 6 files changed, 48 insertions(+), 14 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  selftests: harness: Track current test metadata
+[PATCH v2 1/9] selftests: harness: Track current test metadata
+Author: Ackerley Tng via B4 Relay <devnull+ackerleytng.google.com@kernel.org>
+
+
+Assertion, expectation, logging, and skip macros in the selftest harness
+currently require a local test metadata pointer to be in scope. Because
+of this, any helper function that wants to use those macros must accept
+the test metadata pointer as a parameter and plumb it through every
+intermediate call site.
+
+Since each test executes in its own forked process and tests do not run
+in parallel, there is at most one active test metadata object per
+process. Store a pointer to the currently running test metadata in a
+weak process-global symbol, initialize it in the forked test process
+before invoking the test, and have the harness macros reference it
+directly.
+
+Using a weak symbol allows multi-translation-unit tests that include the
+harness header to share the same pointer without duplicate symbol
+errors, while keeping existing test and helper signatures intact for
+backwards compatibility.
+
+Also record the owning process ID after fixture setup completes and
+extract a shared in-child teardown helper for assertion failures so that
+forked children failing an assertion do not prematurely tear down the
+parent test fixture.
+
+Update the harness selftest helper to exercise assertions without
+passing the test metadata pointer.
+
+Signed-off-by: Ackerley Tng <ackerleytng@google.com>
+---
+ tools/testing/selftests/kselftest.h                |  4 ++
+ tools/testing/selftests/kselftest_harness.h        | 46 +++++++++++++++-------
+ .../selftests/kselftest_harness/harness-selftest.c |  6 +--
+ 3 files changed, 38 insertions(+), 18 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  selftests: harness: Provide global metadata pointer
+[PATCH v2 0/9] selftests: harness: Provide global metadata pointer
+Author: Ackerley Tng via B4 Relay <devnull+ackerleytng.google.com@kernel.org>
+
+Hi,
+
+In an earlier RFC [1], I proposed having the kselftest harness expose a
+global pointer to the current test's _metadata so KVM selftests could run
+fixture teardown when an assertion fails inside shared library code.
+
+In that discussion, Kees welcomed tracking _metadata globally to avoid
+having to pass it down into deep helper functions [2].
+
+Since the kselftest harness runs each test sequentially in its own forked
+process, there is at most one active _metadata per process. Tracking it in
+a weak process-global pointer allows ASSERT_*(), EXPECT_*(), TH_LOG(), and
+SKIP() to work from any helper function or thread without needing _metadata
+in scope.
+
+To allow clean fixture teardown on early exits from anywhere, this series
+also adds test_harness_exit() in kselftest.h, backed by a weak hook
+registered by kselftest_harness.h while a test is running. Tests that do
+not use the harness leave the hook unset and fall back directly to exit().
+Because forked children should not tear down the parent test's fixture, the
+harness also records the owning PID after fixture setup completes.
+
+In v2, I removed some earlier refactoring that was orthogonal. In v2,
+test_harness_exit() is provided so callers don't have to know about test
+metadata at all. The struct __test_metadata details stay within
+kselftest_harness.h.
+
+In the RFC, Sean was opposed to special-casing KVM selftests in the common
+harness [3]. This version does more cleanup to seal in the global-ness of
+test metadata. :)
+
+The cleanups in futex and binderfs selftests are kind of necessary to
+remove a warning on -Wall about a now-unused symbol, and act as an
+illustration of further cleanups that are possible.
+
+Existing test and helper signatures remain unchanged for backwards
+compatibility.
+
+If people like this, I could (get AI to) do more cleanup across other
+selftests.
+
+[1] https://lore.kernel.org/all/20260414-selftest-global-metadata-v1-0-fd223922bc57@google.com/
+[2] https://lore.kernel.org/all/202605121800.46695B565@keescook/
+[3] https://lore.kernel.org/all/ag3LYxmbqD3EWfrJ@google.com/
+
+Signed-off-by: Ackerley Tng <ackerleytng@google.com>
+---
+Ackerley Tng (9):
+      selftests: harness: Track current test metadata globally
+      selftests: binderfs: Drop test metadata plumbing
+      selftests: futex: Drop test metadata plumbing
+      selftests: harness: Add test_harness_exit() helper
+      selftests: kselftest: Run harness teardown on ksft_exit_*()
+      selftests: KVM: Run harness teardown on assertion failure
+      selftests: vfio: Run harness teardown on assertion failure
+      selftests: net: af_unix: Run fixture teardown on early XFAIL exit
+      selftests: nfsd: Run fixture teardown on fatal helper exit
+
+ .../selftests/filesystems/binderfs/binderfs_test.c | 27 ++++-----
+ .../selftests/futex/functional/futex_numa_mpol.c   | 26 ++++-----
+ .../selftests/futex/functional/futex_priv_hash.c   | 50 ++++++++--------
+ .../selftests/futex/functional/futex_requeue.c     | 12 ++--
+ .../selftests/futex/functional/futex_requeue_pi.c  | 18 ++----
+ .../functional/futex_requeue_pi_mismatched_ops.c   |  4 +-
+ .../functional/futex_requeue_pi_signal_restart.c   |  5 +-
+ .../selftests/futex/functional/futex_wait.c        |  5 --
+ .../functional/futex_wait_private_mapped_file.c    |  3 +-
+ .../futex/functional/futex_wait_timeout.c          |  3 +-
+ .../functional/futex_wait_uninitialized_heap.c     |  3 +-
+ .../selftests/futex/functional/futex_waitv.c       |  5 +-
+ .../selftests/futex/functional/robust_list.c       | 68 +++++-----------------
+ .../testing/selftests/futex/include/futex_thread.h |  7 +--
+ tools/testing/selftests/kselftest.h                | 37 ++++++++++--
+ tools/testing/selftests/kselftest_harness.h        | 54 ++++++++++++-----
+ .../selftests/kselftest_harness/harness-selftest.c | 24 +++++++-
+ .../kselftest_harness/harness-selftest.expected    | 26 +++++++--
+ tools/testing/selftests/kvm/lib/assert.c           |  4 +-
+ .../testing/selftests/net/af_unix/unix_connreset.c |  2 +-
+ .../testing/selftests/nfsd/nfsd_netlink_listener.c |  2 +-
+ .../selftests/vfio/lib/include/libvfio/assert.h    |  2 +-
+ 22 files changed, 201 insertions(+), 186 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  xtensa, nios2: Don't use __copy_{from,to}_user() in __{get,put}_user()
+[PATCH v3 1/9] xtensa, nios2: Don't use __copy_{from,to}_user() in __{get,put}_user()
+Author: James Houghton <jthoughton@google.com>
+
+Architectures that don't define __get_kernel_nofault() or
+arch_get_kernel_nofault() use the generic fallback in
+include/linux/uaccess.h, which accesses *kernel* addresses with
+__get_user() and __put_user(). That relies on __get_user() and
+__put_user() being raw accessors, i.e. plain fixup-protected loads and
+stores with no extra checks that only make sense for user memory.
+
+xtensa and nios2 use this fallback, but don't quite meet that: on
+xtensa, 8-byte __get_user() and __put_user() are implemented with
+__copy_from_user() and __copy_to_user(), and on nios2, __put_user() of
+any size other than 1, 2 or 4 bytes (i.e. 8-byte puts) uses
+__copy_to_user(). __copy_{from,to}_user() do more than a plain copy: they
+inject failures with CONFIG_FAULT_INJECTION_USERCOPY, check the kernel
+object size with CONFIG_HARDENED_USERCOPY, and, with a later patch in
+this series, refuse and warn on user accesses when current->mm is NULL.
+
+As neither architecture selects HAVE_EFFICIENT_UNALIGNED_ACCESS,
+copy_from_kernel_nofault() and copy_to_kernel_nofault() use 8-byte
+accesses when both pointers are 8-byte aligned, so kernel nofault
+accesses (used e.g. by d_path() and print_worker_info()) end up in
+__copy_{from,to}_user() on kernel addresses. With the NULL mm check,
+copy_from_kernel_nofault() would then fail on valid kernel memory when
+called from kernel threads.
+
+Use raw_copy_{from,to}_user() instead, as asm-generic's
+__get_user_fn()/__put_user_fn() do, and as nios2 already does for 8-byte
+gets (__get_user_8()). This only drops the extra checks and KASAN/KCSAN
+instrumentation for 8-byte accesses, making them consistent with the 1,
+2 and 4-byte cases, which are plain inline asm.
+
+The fallback itself is fine and is still needed: it's used by alpha,
+arc, csky, hexagon, microblaze, nios2, openrisc, sh, sparc and xtensa.
+Of those, only xtensa and nios2 have __get_user()/__put_user() that
+aren't raw. The others use either asm-generic's, which call
+raw_copy_{from,to}_user(), or inline asm for all sizes. The remaining
+architectures (arm, arm64, loongarch, m68k, mips, parisc, powerpc,
+riscv, s390, um and x86) define their own __get_kernel_nofault() or
+arch_get_kernel_nofault(), which don't use __get_user()/__put_user() or
+__copy_{from,to}_user().
+
+Reviewed-by: Arnd Bergmann <arnd@arndb.de>
+Signed-off-by: James Houghton <jthoughton@google.com>
+---
+ arch/nios2/include/asm/uaccess.h  | 2 +-
+ arch/xtensa/include/asm/uaccess.h | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  uaccess: Refuse and warn on user accesses when
+[PATCH v3 0/9] uaccess: Refuse and warn on user accesses when
+Author: James Houghton <jthoughton@google.com>
+
+Hi everyone,
+
+This series comes out of a set of bugs that were found in KVM where the
+kernel can sometimes write to a random process's user memory[1]. Sean's
+KVM fixes for those have since been merged, e.g. commit 2520694e6048
+("KVM: Reject user accesses to guest memory if current->mm != kvm->mm").
+They are still required with this series, as they also handle the case
+where the VM is destroyed from another process, which this series can't
+detect.
+
+We hit one of the KVM bugs in production, and it was challenging to
+debug. This series makes such bugs, where the kernel is doing uaccess
+without an mm, much more obvious.
+
+The beginning of this series includes fixes for similar bugs found
+through static analysis with Claude Opus 5.5.
+
+v3 changes where the check lives back to how v1 had it.
+
+ - The check is back in the user copy helpers (copy_{to,from}_user(),
+   the unchecked __copy_*_user*() accessors, the iov_iter copies,
+   strncpy_from_user() and so on), which do a whole copy anyway. That's
+   where the KVM bugs were.
+
+ - The user nofault helpers (copy_{from,to}_user_nofault(),
+   strncpy_from_user_nofault() and strnlen_user_nofault()) will fail
+   without an mm, but they won't WARN.
+
+The access_ok() and masked user access checks from v2 (originally
+suggested by Arnd[2]) have been dropped: they add overhead to hot paths
+like get_user() and break branchless masked access (Christophe, David
+Laight), and some callers (e.g. drivers/perf/arm_brbe.c) legitimately
+use access_ok() purely as an address-range check without an mm.
+
+== Introduction ==
+
+Accessing user memory from a task that has no mm is always a bug. This
+can happen from a kernel thread that is not using kthread_use_mm(), or
+from a task that has already gone through exit_mm(), e.g. when the last
+reference to a file is dropped at exit and its release handler runs
+from exit_task_work(). For example, KVM's nVMX code could write to guest
+memory while a vCPU was being freed during VM destruction[1], and other
+drivers may have similar bugs.
+
+Such an access does not reliably fail. The user portion of the address
+space belongs to whatever mm happens to be lazily loaded, if any. If
+the access faults, the fault handler refuses to handle it and the copy
+fails, but if the page is already mapped, the access silently reads or
+writes another task's memory.
+
+== Fixes ==
+
+Patches 1-5 fix or prepare places that would access user memory without
+an mm, or that would otherwise trigger the new warning:
+
+ - Patch 1 makes xtensa and nios2 implement 8-byte __get_user() and
+   __put_user() with raw_copy_{from,to}_user(), so that the generic
+   kernel nofault accessors, which use them on kernel addresses, don't
+   hit the new check.
+
+ - Patch 2 fixes btrfs's io_uring encoded read completion, which copies
+   to the submitter's user memory even when io_uring runs it canceled
+   from a kworker, e.g. after the submitter exited. (The equivalent
+   scsi_bsg fix from v1 has been merged.)
+
+ - Patch 3 makes the sleepable BPF user copy helpers fail when
+   current->mm is NULL, e.g. for bpf_wq callbacks or lsm.s programs
+   running from kernel threads or exiting tasks.
+
+ - Patches 4 and 5 make stack_trace_save_user() (ftrace's
+   userstacktrace option) and get_perf_callchain() (bpf_get_task_stack()
+   on the current task) use is_user_task(), so that they don't unwind
+   the user stack of PID 1 before exec, usermode helpers before exec,
+   or tasks that have gone through exit_mm().
+
+== The New WARN ==
+
+The rest of the series makes user accesses WARN_ON_ONCE() and refuse the
+access when current->mm is NULL, except through the user nofault
+helpers:
+
+ - Patch 6 makes the user nofault helpers fail quietly when current->mm
+   is NULL, before they call into the uaccess helpers. Many of their
+   callers, e.g. BPF's probe_read_user*() and bprintf helpers, probe
+   events, event filters, synthetic events and powerpc's BHRB decoding,
+   can run in any context, where a missing mm isn't a kernel bug. The
+   few callers that always run with an mm (e.g. btrfs's tree search
+   ioctl, or reading the PC after an exception taken from user mode)
+   lose the warning, but can't realistically see a NULL mm.
+
+ - Patch 7 adds the check where the user copy helpers already call
+   should_fail_usercopy(): copy_{to,from}_user() on all architectures,
+   including with masked user access, the unchecked
+   __copy_{to,from}_user() and __copy_to_user_inatomic(), the
+   user-backed iov_iter copies and strncpy_from_user(). It also adds it
+   to __copy_from_user_inatomic(). The unchecked accessors rely on an
+   access_ok() done beforehand, possibly from a different context, which
+   is the path KVM's guest memory accessors took. I'm preparing a
+   separate series that removes these accessors, as Arnd suggested; I've
+   uploaded a draft here[3].
+
+ - Patch 8 adds the check to strnlen_user(), check_zeroed_user() and
+   the iov_iter routines that call into architecture-specific copy
+   helpers.
+
+ - Patch 9 moves the WARN_ON_ONCE() out of line into a single __cold
+   helper, uaccess_warn_without_mm(), while keeping the current->mm
+   check inline. On architectures that inline user copies, this saves
+   44 KB on arm, 19 KB on s390, 16 KB on arm64 and 7 KB on loongarch
+   (and costs +25 B on x86_64). Full numbers are in patch 9; with it,
+   the series grows vmlinux by +919 B (+0.002%) on x86_64 (defconfig +
+   KVM) and +24,601 B (+0.057%) on arm64 (defconfig).
+
+What's not covered: paths implemented entirely by architectures, e.g.
+get_user(), put_user(), clear_user(), and direct users of
+user_access_begin() or masked/scoped user access.
+
+The check also cannot catch a valid mm that isn't the one the caller
+expects, e.g. when a file's release or ioctl handlers run in a
+different process than the one that created it. Code that keeps user
+addresses belonging to a specific mm still has to compare current->mm
+against that mm itself, as KVM now does[1].
+
+== Performance ==
+
+I measured the overhead of the new check with syscall microbenchmarks on
+a two-socket Haswell server (Xeon E5-2696 v3, PTI enabled). I compared
+v7.4-rc5 with and without v2 of this series, which checked in
+access_ok() and the masked paths unconditionally. v3 checks strictly
+less.
+Each benchmark runs in a tight loop pinned to one CPU, 10 times. The
+numbers are the median kernel-mode cycles and instructions per
+operation, from perf stat -e cycles:k,instructions:k:
+
+                                  v7.4-rc5            + v2
+  benchmark                     cycles  insns    cycles    insns
+  getppid() (no user access)      1293    266     -0.9%       +0
+  read(/dev/zero, 1B)             1434    501     -1.0%       +5
+  read(/dev/zero, 64B)            1442    509     -1.4%       +5
+  pipe write + read, 8B           3165   1627     -1.2%       +8
+  fstat()                         1547    705     +1.7%       +3
+  uname()                         1439    484     +0.6%       +3
+  getrusage()                     1928   1283     -0.5%       +3
+  rt_sigaction()                  1348    492     +0.7%       +7
+  poll(), 64 fds                  6816   8000     +1.1%      +11
+  readv(/dev/zero), 16 x 8B       1913   1921     +1.7%     +100
+  signal delivery + sigreturn     7038   4329     -0.2%      +21
+  pipe ping-pong, 2 tasks/CPU    14634  12985     -0.2%      +19
+
+The check adds about 3-5 instructions per user access (loading
+current->mm, testing it and a branch that isn't taken), so the
+readv() case, which makes 16+ small user accesses, adds about 100. I
+couldn't measure any change in cycles: the deltas range from -1.4% to
++1.7%, with no consistent sign, and are within the run-to-run spread
+(0.3-5%). Wall time didn't change measurably either.
+
+For comparison, I also measured making the x86 lazy TLB mode eager,
+i.e. making enter_lazy_tlb() switch to init_mm, so that a task without
+an mm couldn't reach any user mapping at all. I tested it with and
+without an exception for the idle task, and counted system-wide so
+that work done in the idle task and in kernel threads is included:
+
+                                  v7.4-rc5        eager       eager,
+  benchmark                     cycles  insns                idle lazy
+  pipe ping-pong, 2 CPUs         28814  18794    +5.8%/+408   0.0%/+26
+  1us nanosleep() loop           13775   8616   +10.0%/+244   +3.5%/+51
+
+Each time a CPU goes idle and wakes up, the eager switch costs about
+200 instructions and 900-1400 cycles, even though with PTI the CR3
+write on kernel entry is already paid. Keeping the idle task lazy
+recovers almost all of that. Switching to and from a kworker costs a
+similar amount per switch, but that was too small to resolve with a
+schedule_on_each_cpu() benchmark (under 1% of the ~180k cycles per
+operation). Without PTI, the eager switch would cost relatively more.
+
+== Testing ==
+
+Build-tested on x86_64 (defconfig + KVM, defconfig without
+IA32_EMULATION, and allnoconfig), i386 (defconfig), arm64 (defconfig and
+allnoconfig), riscv (defconfig), powerpc (ppc64_defconfig with KVM HV),
+arm (multi_v7_defconfig), s390 (defconfig) and loongarch (defconfig).
+
+As in v1, I have a reproducer only for the bug that patch 3 fixes: a
+bpf_wq callback calling bpf_copy_from_user(), which triggers the new
+warning without the patch, and fails with -EFAULT with it. I ran it on
+v1; the code in patch 3 hasn't changed since. The other fixes are only
+build-tested. Let me know if you'd like to see reproducers for them.
+
+I fuzzed v2 with syzkaller on x86_64 (syzbot's upstream KASAN config,
+nested VMX enabled) for about 11 days in total, before and after
+rebasing onto v7.4-rc5 (over 80 million programs). syzkaller didn't
+trigger the new warning, i.e. it didn't find any other path that
+accesses user memory without an mm, despite the check being in
+access_ok(). v3 checks a subset of the paths v2 checked, with the
+nofault callers' mm checks moved into the nofault helpers themselves.
+
+== Changes in v3 ==
+
+ - Make the user nofault helpers fail quietly without an mm again, as in
+   v1, instead of checking for an mm in their callers that can run in
+   any context (Alexei, Arnd, Steve).
+ - Move the check back to the user copy helpers (as in v1, except
+   __scoped_user_access_begin() is no longer checked), rather than in
+   access_ok() and the masked user access paths. Checking in access_ok()
+   impacts hot paths and breaks branchless masked access (Christophe,
+   David Laight), and some callers (e.g. drivers/perf/arm_brbe.c)
+   legitimately use access_ok() as a pure range check without an mm.
+ - Pick up some Reviewed-bys from Arnd (thank you!).
+ - Add Cc: stable@vger.kernel.org to patches 2 (btrfs) and 3 (BPF).
+ - Bring back the out-of-line warning patch from v1 (patch 9), which
+   saves 7-44 KB on architectures that inline user copies (arm, arm64,
+   s390, loongarch).
+
+v2: https://lore.kernel.org/linux-mm/20261202023920.595207-1-jthoughton@google.com/
+v1: https://lore.kernel.org/linux-mm/20261026215226.3713941-1-jthoughton@google.com/
+
+Please let me know what you think. Thank you!
+
+[1] https://lore.kernel.org/kvm/20261001202234.3794060-1-seanjc@google.com
+[2] https://lore.kernel.org/lkml/32fad21b-5bad-4640-97df-ef0f638cd9e9@app.fastmail.com/
+[3] https://github.com/48ca/linux/tree/no-unchecked-uaccess
+
+James Houghton (9):
+  xtensa, nios2: Don't use __copy_{from,to}_user() in __{get,put}_user()
+  btrfs: Don't copy encoded read data to user memory when canceled
+  bpf: Fail sleepable user copy helpers when current->mm is NULL
+  stacktrace: Don't unwind the user stack without an mm
+  perf/core: Don't unwind the user stack without an mm
+  uaccess: Fail user nofault helpers quietly when current->mm is NULL
+  uaccess: Refuse and warn on user copies when current->mm is NULL
+  uaccess: Refuse and warn on more user accesses without an mm
+  uaccess: Move the NULL mm warning out of line
+
+ arch/nios2/include/asm/uaccess.h  |  2 +-
+ arch/xtensa/include/asm/uaccess.h |  4 +--
+ fs/btrfs/ioctl.c                  | 10 +++++++
+ include/linux/uaccess.h           | 47 +++++++++++++++++++++++++++----
+ kernel/bpf/helpers.c              | 11 ++++++--
+ kernel/events/callchain.c         | 12 +++++---
+ kernel/stacktrace.c               |  8 ++++--
+ kernel/trace/bpf_trace.c          |  4 +++
+ lib/iov_iter.c                    | 12 ++++++--
+ lib/strncpy_from_user.c           |  2 +-
+ lib/strnlen_user.c                |  3 ++
+ lib/usercopy.c                    |  9 ++++++
+ mm/maccess.c                      | 35 +++++++++++++++++++++++
+ 13 files changed, 140 insertions(+), 19 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/type1: Check iommu_unmap() return value in vfio_iommu_replay()
+[PATCH v2 1/3] vfio/type1: Check iommu_unmap() return value in vfio_iommu_replay()
+Author: James Houghton <jthoughton@google.com>
+
+In vfio_iommu_replay()'s error unwind path, iommu_unmap()'s return value
+is ignored before calling vfio_unpin_pages_remote(), and pos is not
+advanced after unmapping. While iommu_unmap() is not expected to fail on
+a valid mapping, if an IOMMU driver ever fails to unmap or only
+partially unmaps the range, pages still mapped in the IOMMU would be
+unpinned, and returning 0 would cause the unwind loop to spin
+indefinitely.
+
+Check the return value of iommu_unmap(), WARN_ON_ONCE() and break out of
+the unwind loop if nothing was unmapped, only unpin the pages that were
+actually unmapped, and advance pos by unmapped. This matches the error
+handling pattern used in vfio_unmap_unpin() / unmap_unpin_slow().
+
+Fixes: aae7a75a821a ("vfio/type1: Add proper error unwind for vfio_iommu_replay()")
+Signed-off-by: James Houghton <jthoughton@google.com>
+---
+ drivers/vfio/vfio_iommu_type1.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/type1: Harden iommu_unmap() error handling and warnings
+[PATCH v2 0/3] vfio/type1: Harden iommu_unmap() error handling and warnings
+Author: James Houghton <jthoughton@google.com>
+
+Hi Alex,
+
+This small series hardens iommu_unmap() error handling and warning
+checks in vfio_iommu_type1.c:
+
+1. In vfio_iommu_replay()'s error unwind path, check iommu_unmap()'s
+   return value before unpinning, WARN_ON_ONCE(!unmapped) and break if
+   nothing was unmapped, and advance pos by unmapped.
+2. Check iommu_unmap()'s return value with WARN_ON_ONCE() in
+   vfio_unmap_unpin() (secondary domains) and vfio_iommu_map()'s error
+   unwind path.
+3. Convert the remaining WARN_ON() calls in vfio_iommu_type1.c to
+   WARN_ON_ONCE() to avoid log flooding in per-page/per-DMA loops.
+
+I found the issue in patch 1 while doing some vfio-related work in a
+downstream kernel (an internal Sashiko review found it), and patches 2
+and 3 seemed like natural improvements on top. I haven't hit any of
+these issues in production.
+
+Changes in v2:
+- Patch 1:
+  - WARN_ON_ONCE() and break on !unmapped instead of unmapped != size,
+    so partial unmaps continue making forward progress, and advance pos
+    by unmapped. (Thanks Alex!)
+  - Drop Cc: stable@vger.kernel.org.
+- Patches 2 and 3 are unchanged.
+
+v1: https://lore.kernel.org/kvm/20261208191945.2481980-1-jthoughton@google.com/
+
+These patches have only been compile-tested.
+
+Based on v7.4-rc5 (fe6ff8d5d675).
+
+Thanks!
+
+James Houghton (3):
+  vfio/type1: Check iommu_unmap() return value in vfio_iommu_replay()
+  vfio/type1: Warn on iommu_unmap() failure in vfio_unmap_unpin() and
+    vfio_iommu_map()
+  vfio/type1: Use WARN_ON_ONCE() instead of WARN_ON()
+
+ drivers/vfio/vfio_iommu_type1.c | 57 ++++++++++++++++++---------------
+ 1 file changed, 32 insertions(+), 25 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86: Refresh PML state before a vCPU's first guest entry
+[PATCH] KVM: x86: Refresh PML state before a vCPU's first guest entry
+Author: Wei Wang <wei.w.wang@hotmail.com>
+
+Queue KVM_REQ_UPDATE_CPU_DIRTY_LOGGING in kvm_arch_vcpu_create() when the
+VM supports hardware dirty logging. Before the first guest entry, the new
+vCPU reads the dirty-logged memslot count and configures Page Modification
+Logging (PML) accordingly.
+
+A newly created vCPU can run with PML disabled while KVM relies on PML to
+track guest writes. When KVM re-arms a writable SPTE by clearing its Dirty
+bit, the next write through that SPTE sets the bit again. If PML is
+disabled on the vCPU that performs the write, the CPU records no PML entry
+and userspace can miss the page in the next dirty log.
+
+KVM sends KVM_REQ_UPDATE_CPU_DIRTY_LOGGING to online vCPUs when the first
+memslot becomes dirty-logged or the last one stops being dirty-logged. A
+vCPU that comes online after that walk misses the request.
+
+ - SVM creates vCPUs with PML disabled. If userspace registers a
+   dirty-logged memslot before creating its vCPUs, they start with PML
+   disabled even though dirty logging is already active, and stay that
+   way until dirty logging is turned off. Firecracker uses this ordering
+   when dirty page tracking is enabled.
+
+ - VMX enables PML when creating a vCPU if a memslot is dirty-logged,
+   see vmx_secondary_exec_control(). PML can still be left disabled if
+   the first memslot becomes dirty-logged after that check, and the walk
+   finishes before the vCPU comes online.
+
+Use smp_mb() to order the update of nr_memslots_dirty_logging before the
+walk reads online_vcpus. On the vCPU side, kvm_check_request() clears the
+initial request bit and executes smp_mb__after_atomic(). This orders the
+increment of online_vcpus before the handler reads
+nr_memslots_dirty_logging. Either the walk finds the new vCPU and queues
+an update, or the initial request handler sees the updated memslot count.
+
+Fixes: a85863c2ec55 ("KVM: VMX: Dynamically enable/disable PML based on memslot dirty logging")
+Fixes: 0d7fbc059f33 ("KVM: SVM: Add Page modification logging support")
+Cc: stable@vger.kernel.org
+Signed-off-by: Wei Wang <wei.w.wang@hotmail.com>
+---
+ arch/x86/kvm/x86.c | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  vsock/virtio: split socket lookup from locked RX processing
+[PATCH net-next v8 1/3] vsock/virtio: split socket lookup from locked RX processing
+Author: Jia Jia <physicalmtea@gmail.com>
+
+Split virtio_transport_recv_pkt() so socket lookup is separate from
+processing that occurs while holding the socket lock. This prepares the
+receive path to retain a looked-up socket across multiple packets in a
+later change.
+
+Keep virtio_transport_recv_pkt() on its existing per-packet locking path.
+Pass the caller-provided network namespace to the locked helper so reset
+handling retains its existing semantics. Preserve source validation and
+failure handling.
+
+Signed-off-by: Jia Jia <physicalmtea@gmail.com>
+Reviewed-by: Stefano Garzarella <sgarzare@redhat.com>
+---
+ net/vmw_vsock/virtio_transport_common.c | 132 ++++++++++++++----------
+ 1 file changed, 78 insertions(+), 54 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vsock/virtio: reduce RX per-packet socket overhead
+[PATCH net-next v8 0/3] vsock/virtio: reduce RX per-packet socket overhead
+Author: Jia Jia <physicalmtea@gmail.com>
+
+This series reduces per-packet socket overhead in the virtio-vsock RX
+worker.
+
+Patch 1 separates socket lookup from processing under the socket lock.
+
+Patch 2 factors out connected socket matching for reuse by the batching
+path.
+
+Patch 3 retains one socket lookup reference and socket lock across a
+bounded run of established STREAM/RW packets for the same socket.
+
+Performance:
+
+The measurements below cover both patches in v7. Throughput uses vsock_perf
+as the host sender and a custom single-threaded blocking receiver in the
+Guest, with the receiver on CPU0 and the virtio-vsock IRQ/RX worker on
+CPU1. Each row has 16 accepted, balanced AB/BA pairs and a fresh Guest per
+state. The fixed-syscall campaign was collected separately; each table
+compares paired baseline and series runs from its own campaign. The host
+uses vhost-vsock.
+
+Accepted runs also passed byte-integrity, CPU-affinity/migration,
+IRQ-activity, host/Guest steal, I/O-wait and swap, sentinel,
+kernel-diagnostic, and applicable perf-validity checks.
+
+End-to-end RX throughput
+(64K Guest recv() size, SO_RCVLOWAT=1; Gbit/s):
+
+  payload  baseline RX  series RX  throughput change (95% CI)
+           (Gbit/s)     (Gbit/s)
+  64B          0.1212      0.2555  +110.81% [+106.99%, +114.70%]
+  256B         0.5551      1.0212  +83.95% [+79.94%, +88.06%]
+  512B         1.0568      1.8761  +77.53% [+73.02%, +82.15%]
+  1K           1.9260      3.1453  +63.31% [+58.58%, +68.17%]
+  4K           3.9497      7.5715  +91.70% [+86.36%, +97.19%]
+  8K           4.8355      8.0738  +66.97% [+62.71%, +71.33%]
+  16K          5.4708      8.0804  +47.70% [+44.61%, +50.86%]
+  64K          5.8880      8.2147  +39.52% [+35.87%, +43.26%]
+
+Fixed-syscall stress test
+(receiver recv() size = sender write size; Gbit/s):
+
+  payload  baseline RX  series RX  throughput change (95% CI)
+           (Gbit/s)     (Gbit/s)
+  64B          0.1435      0.2750  +91.60% [+82.19%, +101.50%]
+       recv() calls (baseline/series): 1048577/1048577
+  256B         0.4218      0.9659  +129.00% [+110.65%, +148.95%]
+       recv() calls (baseline/series): 1048577/1048577
+  512B         0.8062      1.6979  +110.60% [+94.49%, +128.04%]
+       recv() calls (baseline/series): 1048577/1048577
+  1K           1.5116      2.9585  +95.72% [+85.22%, +106.82%]
+       recv() calls (baseline/series): 1048577/1048577
+  4K           3.0190      6.3147  +109.16% [+99.17%, +119.66%]
+       recv() calls (baseline/series): 537756/525298
+  8K           4.0434      7.3899  +82.76% [+75.28%, +90.56%]
+       recv() calls (baseline/series): 276505/263947
+  16K          4.9556      8.2543  +66.56% [+61.89%, +71.38%]
+       recv() calls (baseline/series): 147233/132504
+  64K          5.8581      8.2548  +40.91% [+36.91%, +45.03%]
+       recv() calls (baseline/series): 50990/33103
+
+Request-response latency
+(ping-pong RTT, 10,000 requests per state):
+
+  payload  baseline mean RTT  series mean RTT  change (95% CI)
+           (us)               (us)
+  64B               121.067           120.977  -0.07% [-2.45%, +2.36%]
+  256B              120.733           120.809  +0.06% [-1.69%, +1.85%]
+  4K                123.161           121.525  -1.33% [-2.87%, +0.24%]
+
+---
+Compared with v5, the performance suite was rerun with stricter validity
+gates, including host/Guest scheduling, steal, I/O-wait and swap
+monitoring, plus QEMU affinity and migration checks. Runs affected by these
+sources of noise were rejected, so the current results better isolate the
+RX batching improvement.
+
+v8:
+  - keep patch 1 unchanged, including Stefano's Reviewed-by
+  - extract vsock_connected_match() in a separate preparation patch, as
+    suggested by Bobby
+  - use plain socket and packet-count variables and inline the batch
+    helpers, following Bobby's draft; move STREAM/RW selection and the
+    64-packet limit into the guest RX worker
+  - retain the post-processing state check and validation result handling;
+    keep packet counting in the guest RX worker
+  - rerun I/O throughput and vsock_test on v8; no functional or throughput
+    regression observed
+v7:
+  - remove the redundant buf_used + len batch eligibility check and the
+    now-unused len arguments
+  - drop the 64K byte cap and virtio_transport_rx_batch_can_add();
+    the packet count advances by one per packet, so the post-processing
+    check ends the batch at 64
+  - remove the sk_prot and psock eligibility checks left over from the
+    notification-deferral patches, along with the associated single-packet
+    fallback branch
+  - restore the original trace_virtio_transport_recv_pkt() signature now
+    that the batching path adds only one call site
+  - rerun 4K, 8K, 16K and 64K throughput tests after dropping the byte cap;
+    end-to-end RX exceeded the v6 byte-capped results at every size, while
+    fixed-syscall RX exceeded them at 8K-64K and was 0.34% lower at 4K
+v6: https://lore.kernel.org/netdev/20261127062700.29387-1-physicalmtea@gmail.com/
+  - keep patch 1 unchanged apart from Stefano's blank-line nit, and add his
+    Reviewed-by tag
+  - drop the metadata-budget helper and the rx_buf_full() batch boundary
+  - apply Bobby's receive tracepoint refactor in the batching patch
+  - remove the locked helper's batch-specific parameters; return packet
+    validation status and keep the continuation check in the batch caller
+  - keep sockmap eligibility checks at packet boundaries without taking
+    sk_callback_lock
+  - move notification coalescing and deferral to a separate follow-up
+    series
+  - update the performance measurements and add fixed-syscall stress results
+v5: https://lore.kernel.org/netdev/20261103041134.33310-1-physicalmtea@gmail.com/
+
+Jia Jia (3):
+  vsock/virtio: split socket lookup from locked RX processing
+  vsock: factor out connected socket matching
+  vsock/virtio: amortize RX socket locking for stream packets
+
+ include/linux/virtio_vsock.h            |   8 +
+ include/net/af_vsock.h                  |  10 ++
+ net/vmw_vsock/af_vsock.c                |   9 +-
+ net/vmw_vsock/virtio_transport.c        |  40 +++++-
+ net/vmw_vsock/virtio_transport_common.c | 207 ++++++++++++++++++------
+ 5 files changed, 213 insertions(+), 61 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  s390/perf: Do not dereference cpum_sf sample register
+[PATCH v2 1/1] s390/perf: Do not dereference cpum_sf sample register
+Author: Christian Borntraeger <borntraeger@linux.ibm.com>
+
+Hardware sampling creates a fake pt_regs structure for hardware samples.
+Those samples only contain the PSW and interrupt information, registers
+like r15 are 0. The code does not use the sde_regs->in_guest information
+and, therefore, a host sample at sie_exit is considered a guest sample
+and perf_arch_instruction_pointer uses r15 to find the sie_block, which
+is now a NULL pointer. This will either dereference lowcore memory or
+for debug kernels crash.
+
+Reuse the perf_arch_misc_flags() detection logic of hardware samples
+to detect that case.
+
+Fixes: 8c069ff4bd60 ("s390/perf: add support for the CPU-Measurement Sampling Facility")
+Reviewed-by: Hendrik Brueckner <brueckner@linux.ibm.com>
+Signed-off-by: Christian Borntraeger <borntraeger@linux.ibm.com>
+---
+ arch/s390/kernel/perf_event.c | 22 ++++++++++++++--------
+ 1 file changed, 14 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  python: add config.mak reader
+[PATCH kvm-unit-tests 1/7] python: add config.mak reader
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+
+Add the initial scaffolding for the new harness and runner, and
+read the config.mak file.
+
+Signed-off-by: Vaibhav Vishal <vvishal@redhat.com>
+[Add tests. - Paolo]
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+---
+ .gitlab-ci.yml              | 12 +++++++++++
+ Makefile                    |  6 ++++++
+ pyproject.toml              | 11 ++++++++++
+ python/.gitignore           |  1 +
+ python/kut/__init__.py      |  0
+ python/kut/config.py        | 31 +++++++++++++++++++++++++++
+ python/tests/test_config.py | 42 +++++++++++++++++++++++++++++++++++++
+ 7 files changed, 103 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  Initial sample of a new harness and runner
+[PATCH kvm-unit-tests 0/7] Initial sample of a new harness and runner
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+This is an initial reimplementation of the kvm-unit-tests bash scripts
+in Python.  The harness only supports listing tests, and the runner
+covers simple tests (no migration, timeout, etc.) and only x86 and QEMU.
+While greatly incomplete, the code is enough to run for example:
+
+    PYTHONPATH=python/ python -m kut.harness -l
+    PYTHONPATH=python/ python -m kut.run ./x86/vmexit.flat
+
+This is basically the part whose design is more or less identical
+to the bash scripts.  Everything else will have a different design,
+with TAP processing moved into the runner rather than the harness; see
+https://gitlab.com/bonzini/kvm-unit-tests/-/wikis/Rewriting-the-kvm-unit-tests-runner
+for the rest of the plan.
+
+Paolo
+
+
+Paolo Bonzini (5):
+  python: add Target class for vmm
+  python: detect invalid architecture/subarchitecture
+  python: add unittests.cfg reader
+  python: add initial harness
+  python: implement skip reason for harness
+
+Vaibhav Vishal (2):
+  python: add config.mak reader
+  python: initial Python port of x86/run
+
+ .gitlab-ci.yml                         |  12 +++
+ Makefile                               |   6 ++
+ pyproject.toml                         |  12 +++
+ python/.gitignore                      |   2 +
+ python/kut/__init__.py                 |   0
+ python/kut/accel.py                    |  67 +++++++++++++++
+ python/kut/config.py                   |  88 +++++++++++++++++++
+ python/kut/harness/__init__.py         |  69 +++++++++++++++
+ python/kut/harness/__main__.py         |  51 +++++++++++
+ python/kut/harness/config.py           |  70 ++++++++++++++++
+ python/kut/run/__init__.py             |  17 ++++
+ python/kut/run/__main__.py             |  48 +++++++++++
+ python/kut/run/x86.py                  |  60 +++++++++++++
+ python/kut/vmm.py                      | 102 ++++++++++++++++++++++
+ python/tests/test_config.py            |  98 ++++++++++++++++++++++
+ python/tests/test_harness_config.py    | 112 +++++++++++++++++++++++++
+ python/tests/test_harness_selection.py |  57 +++++++++++++
+ python/tests/test_harness_skip.py      |  93 ++++++++++++++++++++
+ python/tests/test_vmm.py               |  53 ++++++++++++
+ 19 files changed, 1017 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: selftests: Close /dev/sev when an SEV VM is released
+[PATCH v2 1/3] KVM: selftests: Close /dev/sev when an SEV VM is released
+Author: Gokul K <gokul02k@gmail.com>
+
+Every SEV VM opens /dev/sev and stores the descriptor in
+vm->arch.sev_fd: kvm_init_vm_address_properties() does it for the SEV VM
+types, and sev_vm_init() and sev_es_vm_init() for SEV VMs of the default
+type. Nothing ever closes it. kvm_vm_release() does call
+kvm_arch_vm_release(), however x86 never provided one: the __weak stub in
+lib/kvm_util.c is empty, and arm64 is currently the only architecture
+that overrides it, to close its GIC fd.
+
+The descriptor therefore stays open for the lifetime of the process, so a
+test that creates and frees SEV VMs in a loop accumulates one per VM.
+
+Add an x86 kvm_arch_vm_release() that closes it.
+kvm_init_vm_address_properties() sets vm->arch.sev_fd to -1 before
+/dev/sev is opened, so only close a valid descriptor.
+
+kvm_vm_restart() does not reopen /dev/sev, so SEV commands that take the
+descriptor will not work on a VM that is restarted after a release. No
+test restarts an SEV VM.
+
+Fixes: ae20eef5323c ("KVM: selftests: Add library for creating and interacting with SEV guests")
+Signed-off-by: Gokul K <gokul02k@gmail.com>
+---
+ tools/testing/selftests/kvm/lib/x86/processor.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: selftests: Fix resource leaks in the SEV and stats tests
+[PATCH v2 0/3] KVM: selftests: Fix resource leaks in the SEV and stats tests
+Author: Gokul K <gokul02k@gmail.com>
+
+Resource leaks found while auditing the selftests.
+
+Patches 1 and 2 are both /dev/sev descriptors. The first is the one that
+matters: every SEV VM opens /dev/sev into vm->arch.sev_fd and nothing
+ever closes it, because x86 never provided a kvm_arch_vm_release(). arm64
+is the only architecture that overrides that hook today. The second is
+sev_init2_tests.c opening the device once per KVM_SEV_INIT2 ioctl and
+keeping none of them.
+
+Patch 3 is unrelated to SEV: stats_test() in kvm_binary_stats_test.c
+returns early when the kernel reports no stats descriptors, without
+freeing the id string or closing the stats fd.
+
+Compile-tested and run on an AMD host without SEV, so patches 1 and 2
+are compile-tested only - the paths they touch need an SEV-capable
+machine. kvm_binary_stats_test passes 4/4 before and after patch 3. Nine
+x86 selftests were run with and without patch 1, which touches the
+library every x86 test links, and gave identical results:
+set_memory_region_test and x86/state_test fail both ways, as this host's
+kernel is older than the tree, and x86/kvm_clock_test skips.
+
+Changes in v2:
+- 3/3: the early return also leaked the stats fd (sashiko-bot). Jump to
+  a label at the end of stats_test() instead of freeing id in place, add
+  a second Fixes: for the fd, and retitle the patch to match.
+- 1/3: changelog only. Dropped "mirroring arm64", which closes its fd
+  without resetting it; say where sev_fd gets its -1; and note that a
+  restarted SEV VM does not get /dev/sev back.
+- 2/3: unchanged.
+- Cover letter: dropped the claim that these are all on paths that run
+  normally. Patch 3's is a sanity check.
+- Rebased onto the current kvm-x86 next.
+
+v1: https://lore.kernel.org/all/20261201090632.2482795-1-gokul02k@gmail.com/
+
+Gokul K (3):
+  KVM: selftests: Close /dev/sev when an SEV VM is released
+  KVM: selftests: Close the SEV fd opened for each KVM_SEV_INIT2 ioctl
+  KVM: selftests: Clean up in stats_test() when no stats are defined
+
+ tools/testing/selftests/kvm/kvm_binary_stats_test.c | 3 ++-
+ tools/testing/selftests/kvm/lib/x86/processor.c     | 6 ++++++
+ tools/testing/selftests/kvm/x86/sev_init2_tests.c   | 5 ++++-
+ 3 files changed, 12 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  x86/virt/seamldr: Support large TDX module binaries
+[PATCH v5 1/2] x86/virt/seamldr: Support large TDX module binaries
+Author: Chao Gao <chao.gao@intel.com>
+
+The kernel hands a TDX module to P-SEAMLDR through a 4KB ABI structure,
+mirrored in 'struct seamldr_params'. The structure holds a list of the
+physical addresses of all module pages. The list has to fit in the 4KB
+structure, which limits modules to just under 2MB.
+
+Upcoming TDX modules will be over that limit. So the P-SEAMLDR ABI was
+extended to support them. The last entry of the list is now a pointer
+to another 4KB page, which holds more entries and ends with a pointer
+to the next page. Pages are added this way until every module page is
+listed:
+
+    Old layout:                   New layout:
+
+    +-------- 4KB ---------+      +-------- 4KB ---------+
+    | other fields         |      | other fields         |
+    | 496 module page PAs  |      | 495 module page PAs  |
+    +----------------------+      | pointer to next page |--+
+                                  +----------------------+  |
+                                                            |
+                                  +-------- 4KB ---------+<-+
+                                  | 511 module page PAs  |
+                                  | pointer to next page |--> ...
+                                  +----------------------+
+
+P-SEAMLDR enumerates its support for the new layout with a feature
+bit. A P-SEAMLDR with that support always expects the new layout.
+
+Redefine 'struct seamldr_params' as a multi-page structure. Its first
+page mirrors the first page of the new layout. The other pages mirror
+the pages chained to it. Fill the structure in accordingly and raise the
+maximum number of module pages.
+
+To keep the implementation simple:
+
+- Always use the new layout. Do not support the old one.
+
+  The new layout and the old layout are identical for modules of fewer
+  than 496 pages, so every existing module works as before. A module
+  of more than 496 pages was never accepted by an old P-SEAMLDR. Only
+  a module of exactly 496 pages breaks, and only on an old P-SEAMLDR,
+  which treats the last entry as a module page address. No such module
+  has been released. Checking the feature bit to choose a layout for
+  that one size is not worth the extra code.
+
+- Represent all the pages of the new layout in one structure.
+
+  The pages are then allocated together rather than one by one, which
+  simplifies the allocation and free paths.
+
+- Cap the module size at a reasonable limit.
+
+  Supporting any module size that the ABI allows adds complexity. It
+  means sizing the structure for each module after its image is
+  validated. The size also must not exceed what kmalloc() supports, or
+  another allocator would be needed.
+
+  Fix the structure at 16 pages to avoid that. 16 pages is an
+  arbitrary choice. It fits modules of up to about 32MB. That limit
+  will not be reached in the foreseeable future, as upcoming modules
+  are a little over 2MB. Small modules leave up to 15 pages unused
+  until the structure is freed at the end of the update.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+---
+v5:
+ - Define a separate struct for tail pages [Rick]
+ - Rename "chained" pages to "tail" pages [Rick]
+ - Simplify the max module page count macro [Rick]
+ - Rework populate_module_pa_list() and its comments [Rick]
+ - Do not mention "16-page" before the number is explained [Rick]
+
+---
+ arch/x86/virt/vmx/tdx/seamldr.c | 69 +++++++++++++++++++++++++++++++--
+ 1 file changed, 65 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  TDX: P-SEAMLDR: Support large TDX modules and sigstructs
+[PATCH v5 0/2] TDX: P-SEAMLDR: Support large TDX modules and sigstructs
+Author: Chao Gao <chao.gao@intel.com>
+
+This series lets TDX module updates handle large TDX modules and
+sigstructs.
+
+Dave, feel free to ignore this series for now. TDX developers, please
+take a look. I would like to collect Reviewed-by tags on this version.
+
+== Changes ==
+Changes since v4:
+
+No functional changes, only renames, comment updates and a small rework
+of the fill loop.
+
+- Define a separate struct for tail pages and rename "chained" to
+  "tail" [Rick]
+- Simplify the max module page count macro [Rick]
+- Rework populate_module_pa_list() and its comments [Rick]
+- State in the changelog that bumping the version for this change is
+  odd [Rick]
+- Add Rick's Reviewed-by
+
+v4: https://lore.kernel.org/all/20261204105951.1811487-1-chao.gao@intel.com/
+v3: https://lore.kernel.org/all/20261119074925.3933804-1-chao.gao@intel.com/
+v2: https://lore.kernel.org/all/20261106132159.1551365-1-chao.gao@intel.com/
+v1: https://lore.kernel.org/kvm/20261030085304.3886520-1-chao.gao@intel.com/
+
+===
+
+This series is a follow-up to the TDX module update series. As thanks
+for merging that series, we agreed to take on the TDX metadata cleanup [1].
+With the cleanup converging, we are starting on this work and expect it
+to be merged after the cleanup.
+
+Today a TDX module binary can be at most 496 pages and its sigstruct at
+most one page. Both limits come from the P-SEAMLDR ABI.
+
+TDX modules are outgrowing them. A post-quantum signature algorithm
+pushes the sigstruct past 4KB, and new module features push the binary
+past 496 pages. The P-SEAMLDR ABI was extended for both.
+
+The kernel rejects any image over these limits. TDX modules for Diamond
+Rapids exceed them, so without this series, TDX module updates fail on
+Diamond Rapids. This series is all that is needed to make them work.
+
+The image format that userspace uploads ('struct tdx_image') is generic
+enough and needs no change.
+
+== AI Usage ==
+
+AI was used under supervision to review code and refine commit messages.
+
+== Testing ==
+
+Tested on a Diamond Rapids system. Updates with a module larger than 2MB
+and an 8KB sigstruct work, which exercises both the chained page list
+and version 1 of 'struct seamldr_params'. TDs keep running across
+updates.
+
+== P-SEAMLDR ABI changes ==
+
+The public P-SEAMLDR specification will be updated to document these
+ABI extensions. Until then, here are the changes to
+'struct seamldr_params' that this series relies on:
+
+- VERSION (offset 0) may now be 1. Version 1 support is enumerated by
+bit 8 of SEAMLDR_FEATURES0.
+
+- SIGSTRUCT_PA_1..3 (offsets 16, 24 and 32) are new. In version 1, they
+hold the addresses of the second to fourth sigstruct pages, or 0 if
+the sigstruct does not reach that page. In version 0, they must be 0.
+
+- RESERVED shrinks from 104 to 80 bytes and now starts at offset 40.
+
+- MOD_PAGES_PA_LIST (offset 128) can be chained. For a module over 495
+pages, its last entry points to a 4KB page holding up to 511 more
+addresses. Each such page uses its last entry to point to the next
+page, until all module pages are listed. Chaining support is enumerated
+by bit 11 of SEAMLDR_FEATURES0.
+
+[1]: https://lore.kernel.org/kvm/20261012094754.27702-1-chao.gao@intel.com/
+
+
+Chao Gao (2):
+  x86/virt/seamldr: Support large TDX module binaries
+  x86/virt/seamldr: Support multiple sigstruct pages
+
+ arch/x86/virt/vmx/tdx/seamldr.c | 80 ++++++++++++++++++++++++++++++---
+ 1 file changed, 74 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86: Validate and fixup LAPIC state before mutating vCPU state
+[PATCH] KVM: x86: Validate and fixup LAPIC state before mutating vCPU state
+Author: Daolong Zhang <dlzhangak@isoftstone.com>
+
+In kvm_apic_set_state(), kvm_x86_call(apicv_pre_state_restore)(vcpu) and
+apic_set_spiv() are invoked before kvm_apic_state_fixup(vcpu, s, true).
+
+When KVM_CAP_X2APIC_API is enabled and the vCPU is in x2APIC mode,
+kvm_apic_state_fixup() rejects a mismatched APIC_ID with -EINVAL.
+Because state mutations already happened before the check, a rejected
+KVM_SET_LAPIC ioctl silently clears the posted interrupt descriptor
+(pi_apicv_pre_state_restore() on VMX), overwrites APIC_SPIV, toggles
+apic->sw_enabled (and the apic_sw_disabled static key), queues
+KVM_REQ_APF_READY, and invokes kvm_xen_sw_enable_lapic().
+
+Since kvm_apic_state_fixup() only inspects vCPU x2APIC configuration and
+mutates the temporary buffer 's', move it to the beginning of
+kvm_apic_set_state().  Doing so leaves the vCPU and LAPIC state
+untouched on -EINVAL and eliminates the need to call
+kvm_recalculate_apic_map() on the error path.
+
+Fixes: 3713131345fb ("KVM: x86: add KVM_CAP_X2APIC_API")
+Fixes: 9cfec6d097c6 ("KVM: x86: Fix lapic timer interrupt lost after loading a snapshot.")
+Signed-off-by: Daolong Zhang <dlzhangak@isoftstone.com>
+---
+ arch/x86/kvm/lapic.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  x86/kvmclock: Preserve the scheduler clock across hibernation
+[PATCH] x86/kvmclock: Preserve the scheduler clock across hibernation
+Author: Brian Cosgrove <cosgroveb@gmail.com>
+
+A KVM guest can resume from hibernation in a new VM whose clock starts
+near zero. The guest registers its clock page on resume but keeps the
+scheduler clock offset it set at boot. With PVCLOCK_TSC_STABLE_BIT set,
+kvm_sched_clock_read() fell from 23.725 s before poweroff to 0.761 s
+after restore. update_rq_clock() ignores negative deltas, so task CPU
+time can stall until the new clock catches up.
+
+Save the guest scheduler clock before hibernation. After registering the
+primary CPU's clock page on resume, subtract the saved time from the new
+KVM clock reading to get the offset. If the new reading is smaller, the
+unsigned subtraction wraps and the scheduler clock continues from the
+saved time.
+
+On QEMU/KVM, a three-second busy loop accrued zero process CPU time
+after resume in a new QEMU process. With this change it accrued 2.996 s.
+
+Fixes: 72c930dcfc2b ("x86: kvmclock: abolish PVCLOCK_COUNTS_FROM_ZERO")
+Closes: https://lore.kernel.org/r/CAGKCzNDsB-2nKWvxW_HrvVQZed_BFom58irZPAc6RjpVNeJkug@mail.gmail.com
+Cc: stable@vger.kernel.org
+Signed-off-by: Brian Cosgrove <cosgroveb@gmail.com>
+---
+I used Codex to trace the stall.
+
+Both guest builds used the same .config and GCC 14.2.0. The test used
+one vCPU on QEMU 10.0.13. With kvmclock-stable-bit masked, the
+unmodified guest took longer to resume and then charged CPU time.
+
+ arch/x86/kernel/kvmclock.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From 130a451a4f to f273023c0d
+KVM mailing list update from 130a451a4f to f273023c0d
+
+Top 15 contributor Email domains (Based on Email Body)
+
+      3 kylinos.cn
+      1 linux.dev
+      1 kernel.org
+      1 arm.com
+
+Top 15 contributors (Based on Email Body)
+
+      3  Minhang Zhang <zhangminhang@kylinos.cn>
+      1  Minhang Zhang via B4 Relay <devnull+sesame_h.qq.com@kernel.org>
+      1  Leonardo Bras <leo.bras@arm.com>
+      1  Fuad Tabba <fuad.tabba@linux.dev>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: arm64: nv: TLBI shadow stage2 after write-protection
+[RFC PATCH 1/1] KVM: arm64: nv: TLBI shadow stage2 after write-protection
+Author: Leonardo Bras <leo.bras@arm.com>
+
+When dirty-tracking is enabled for an L1 guest, write-protection routines
+call kvm_nested_s2_wp() to make every shadow Stage-2 entry read-only as
+well. That forces a nested guest to fault on writes, allowing the host
+to mark dirty the corresponding L1 page.
+
+However, another CPU running a nested vCPU may retain a writable shadow
+Stage-2 translation in its TLB, allowing writes to L1 memory to escape
+dirty tracking.
+
+Fix that by issuing a TLBI for each shadow Stage-2 VMID after
+write-protecting its mappings, ensuring no CPU retains stale writable TLB
+entries.
+
+Fixes: ec14c272408a ("KVM: arm64: nv: Unmap/flush shadow stage 2 page tables")
+Signed-off-by: Leonardo Bras <leo.bras@arm.com>
+---
+ arch/arm64/kvm/nested.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Retry a long-term pin of a protected guest page on -ENOMEM
+[PATCH] KVM: arm64: Retry a long-term pin of a protected guest page on -ENOMEM
+Author: Fuad Tabba <fuad.tabba@linux.dev>
+
+KVM resolves a protected VM's stage-2 fault by taking a long-term pin
+on the page and donating it to the guest. For a page in CMA or
+ZONE_MOVABLE, GUP pins it, finds that it has to migrate the folio, and
+drops the pin to do so. However, if another vCPU's pin_user_pages()
+holds its pin on the same folio, the migration fails and
+pin_user_pages() returns -ENOMEM to the vCPU that was migrating it.
+That vCPU's KVM_RUN then fails.
+
+Rather than return to the guest to take the fault again, which would
+repeat for as long as something else holds a reference to the page,
+retry the call once under the mmap write lock. Other vCPUs make the call
+under the mmap read lock, so they are kept out of pin_user_pages()
+during the retry. A second -ENOMEM fails KVM_RUN as before.
+
+Fixes: ea03466e806fe ("KVM: arm64: Handle aborts from protected VMs")
+Signed-off-by: Fuad Tabba <fuad.tabba@linux.dev>
+---
+
+Notes:
+    Reproduced on v7.4-rc3 with QEMU, by having two vCPUs of a protected
+    VM touch the same CMA page. With a 10ms sleep at the start of
+    migrate_longterm_unpinnable_folios() it fails in every run, and
+    with this patch it passes. Lockdep is quiet when every pin is made
+    under the mmap write lock.
+    
+    GUP returns -ENOMEM whenever a migration fails, even when a retry
+    would succeed, which Will pointed out [1].
+    
+    The retry could instead take a new per-VM rw_semaphore for write,
+    which the first call takes for read. That wouldn't block the other
+    users of the mm.
+    
+    [1] https://lore.kernel.org/all/aMAR1A1CidQrIFEW@willie-the-truck/
+
+ arch/arm64/kvm/mmu.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Trap RAS error records whenever the
+[PATCH v3 1/3] KVM: arm64: Trap RAS error records whenever the
+Author: Minhang Zhang via B4 Relay <devnull+sesame_h.qq.com@kernel.org>
+
+
+KVM uses HCR_EL2.TERR to trap guest accesses to the RAS error record
+registers and emulate them as RAZ/WI or UNDEF, according to the features
+exposed to the guest. However, vcpu_set_hcr() and pkvm_vcpu_reset_hcr()
+enable the trap only when cpus_have_final_cap(ARM64_HAS_RAS_EXTN) is true.
+
+That capability is only registered when CONFIG_ARM64_RAS_EXTN is enabled.
+On a RAS-capable host built without this option, accesses can reach the
+physical error record registers instead of KVM's emulation.
+
+Commit 1fab657cb2a0 ("KVM: arm64: Make ID_AA64PFR0_EL1.RAS writable")
+also allows userspace to hide RAS from the guest. Without TERR, accesses
+by such a guest are not trapped for access_ras() to inject an UNDEF.
+
+Set HCR_EL2.TERR based on the RAS field in the host's sanitised
+ID_AA64PFR0_EL1, independently of CONFIG_ARM64_RAS_EXTN. Do this in both
+the host and hyp initialisation paths: in protected mode, hyp rebuilds
+HCR_EL2 and does not import TERR from the host. Use hyp's existing copy
+of the sanitised ID register for the latter.
+
+Leave the capability check for HCR_EL2.TEA unchanged, as this change only
+concerns accesses to the error record registers.
+
+Fixes: 558daf693e0c ("KVM: arm64: Emulate RAS error registers and set HCR_EL2's TERR & TEA")
+Signed-off-by: Minhang Zhang <zhangminhang@kylinos.cn>
+Cc: stable@vger.kernel.org
+---
+ arch/arm64/kvm/hyp/nvhe/pkvm.c |  8 +++++---
+ arch/arm64/kvm/sys_regs.c      | 14 +++++++++++---
+ 2 files changed, 16 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Fix RAS trapping, DISR state and
+[PATCH v3 0/3] KVM: arm64: Fix RAS trapping, DISR state and
+Author: Minhang Zhang via B4 Relay <devnull+sesame_h.qq.com@kernel.org>
+
+v3 reworks the host RAS check in patch 2 following review of the resent
+v2. The code changes are limited to patch 2. The cover still starts a
+new thread and each patch replies to this cover.
+
+Previous v2:
+https://lore.kernel.org/kvmarm/tencent_1EE9D143682071CF561664BC2FB95E0DFA08@qq.com/
+
+This series fixes RAS trapping, virtual deferred SError state switching,
+and MTE_frac validation in arm64 KVM.
+
+Patch 1 traps RAS error record accesses whenever the host's sanitised
+ID registers report RAS, even with CONFIG_ARM64_RAS_EXTN disabled. Both
+host and protected-mode hyp HCR initialisation are covered.
+
+Patch 2 is a separate fix requested by Fuad Tabba. It saves and restores
+VDISR_EL2 based on host RAS support, rather than the configuration-gated
+ARM64_HAS_RAS_EXTN capability. With HCR_EL2.AMO set, guest DISR_EL1 uses
+VDISR_EL2, so leaving it unswitched can expose syndrome state between
+vCPUs scheduled on the same PE, including vCPUs belonging to different VMs.
+
+Patch 3 only applies the MTE_frac compatibility rewrite when KVM's
+sanitised MTE field reports MTE2. It retains Fuad's Reviewed-by.
+
+The fixes address separate paths. Patch 3 is independent of the RAS fixes
+and can be picked independently. Patch 2 does not depend on a source
+change introduced by patch 1.
+
+Changes since v1:
+- 1/3: No code or commit-message changes (formerly 1/2).
+- 2/3: New separate VDISR_EL2 save/restore fix following Fuad's request.
+- 3/3: No code changes; add Fuad's Reviewed-by (formerly 2/2).
+
+v1 cover:
+https://lore.kernel.org/kvmarm/tencent_7F4786FE41389F6D2DF278CF72951B9CD209@qq.com/
+Fuad's request:
+https://lore.kernel.org/kvmarm/CA+EHjTxa8D_iBj1+zPdkUgMioKTdnmoVis8bzrf6_kP=Y+xjiw@mail.gmail.com/
+
+Validation:
+Based on Linux v7.4-rc5 (fe6ff8d5d675). The host sys_regs.o and nVHE
+aggregate were build-checked with CONFIG_KVM=y and ARM64_RAS_EXTN=y/n
+for v1. The new VDISR code was object-build-checked in both VHE and nVHE
+with ARM64_RAS_EXTN=y/n; the retained build objects match their logs.
+For v3 the reworked check was object-verified the same way: the VHE
+world-switch objects no longer reference read_sanitised_ftr_reg() and
+instead read the copy populated at KVM init time.
+The final three-patch sequence applies to the base and produces the
+reviewed source state. No full vmlinux link, KVM runtime testing, or
+hardware reproduction of either RAS issue or the MTE issue was performed.
+
+---
+Changes in v3:
+- 2/3: Rework the host RAS predicate following review: VHE and nVHE now
+  both read the sanitised ID_AA64PFR0_EL1 copy populated in the common
+  KVM init path, so the VHE world-switch no longer calls the generic
+  feature-register lookup, which is neither cheap nor safe to instrument
+  from the KVM EL2 vector. The population moves out of
+  kvm_hyp_init_symbols() because init_hyp_mode() is skipped in VHE
+  builds.
+- 1/3, 3/3: No changes.
+- Link to v2: https://lore.kernel.org/r/20261209-kvmarm-resend-v2-20261208-v2-0-d5668bd97691@qq.com
+
+---
+Minhang Zhang (3):
+      KVM: arm64: Trap RAS error records whenever the host has RAS
+      KVM: arm64: Save/Restore guest DISR_EL1 whenever the host has RAS
+      KVM: arm64: Only clamp MTE_frac when the VM has MTE
+
+ arch/arm64/kvm/arm.c                       | 10 +++++++++-
+ arch/arm64/kvm/hyp/include/hyp/sysreg-sr.h | 25 ++++++++++++++++++++++---
+ arch/arm64/kvm/hyp/nvhe/pkvm.c             |  8 +++++---
+ arch/arm64/kvm/sys_regs.c                  | 17 +++++++++++++----
+ 4 files changed, 49 insertions(+), 11 deletions(-)
+
+----------------------------------------------------------------------
+
