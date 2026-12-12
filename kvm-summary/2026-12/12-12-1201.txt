@@ -1,0 +1,1476 @@
+
+On /root/mail/repo:
+From 6c5825d886 to 8e61654537
+KVM mailing list update from 6c5825d886 to 8e61654537
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     34 google.com
+     21 nvidia.com
+      7 linux.ibm.com
+      5 amd.com
+      4 gmail.com
+      3 stellman-greene.com
+      3 kernel.org
+
+Top 15 contributors (Based on Email Body)
+
+     29  Colton Lewis <coltonlewis@google.com>
+     17  Alistair Popple <apopple@nvidia.com>
+      7  Claudio Imbrenda <imbrenda@linux.ibm.com>
+      5  Mina Almasry <almasrymina@google.com>
+      5  Alexey Kardashevskiy <aik@amd.com>
+      3  Simon Song <xinmengs@nvidia.com>
+      3  Marc Zyngier <maz@kernel.org>
+      3  Andrew Stellman <astellman@stellman-greene.com>
+      1  "Yuhang.Chen" <yhchen312@gmail.com>
+      1  Thomas Fourier <fourier.thomas@gmail.com>
+      1  Prabhakar Reddy K <k.prabhakarr84@gmail.com>
+      1  Jonathan Bastari Thamrin <thamrinjonathan@gmail.com>
+      1  Jason Gunthorpe <jgg@nvidia.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  vfio/pci: pass FAULT_FLAG_WRITE to vmf_insert_pfn_pmd/pud()
+[PATCH v4 1/3] vfio/pci: pass FAULT_FLAG_WRITE to vmf_insert_pfn_pmd/pud()
+Author: Mina Almasry <almasrymina@google.com>
+
+vfio_pci_vmf_insert_pfn() is the only caller of vmf_insert_pfn_pmd() and
+vmf_insert_pfn_pud() in the kernel that hardcodes write=false instead of
+passing vmf->flags & FAULT_FLAG_WRITE (unlike drm, panthor, and mshv).
+
+On x86_64, normal MAP_SHARED | PROT_WRITE VFIO BAR mappings usually mask
+this bug because vma->vm_page_prot already has _PAGE_RW set. However,
+when vma->vm_page_prot starts read-only, insert_pmd() and insert_pud()
+with write=false install a read-only huge entry without calling
+pmd_mkdirty()/maybe_pmd_mkwrite() (and similarly for PUD). Subsequent
+write-protection faults enter wp_huge_pmd() or wp_huge_pud(), which call
+vma->vm_ops->huge_fault() to upgrade the entry in place. Because
+vfio_pci_vmf_insert_pfn() passes write=false, insert_pmd() and
+insert_pud() see !pmd_none(*pmd) with !write, do nothing, and return
+VM_FAULT_NOPAGE, causing an unrecoverable infinite write page-fault loop
+and host CPU soft lockup on the next userspace or KVM guest MMIO store.
+
+In practice, this livelock is triggered with userspace soft-dirty
+tracking (CONFIG_MEM_SOFT_DIRTY) when a process such as CRIU (during
+pre-dump/checkpoint), a VMM live-migration loop, a memory profiler, or
+an unprivileged process holding a VFIO device fd writes "4"
+(CLEAR_REFS_SOFT_DIRTY) to /proc/<pid>/clear_refs. That clears
+VM_SOFTDIRTY on all VMAs (including VM_PFNMAP) and calls
+vma_set_page_prot(), stripping _PAGE_RW from vma->vm_page_prot for
+subsequent huge faults. On architectures with software dirty tracking
+such as arm64 without hardware DBM, passing write=true also avoids an
+extra minor fault on initial write insertion (since pmd_mkdirty() clears
+PTE_RDONLY immediately rather than waiting for a second fault through
+huge_pmd_set_accessed()).
+
+This bug was found by code inspection while auditing huge_fault handlers
+and reproduced with a VFIO PCI selftest on a QEMU pci-testdev 2 MiB and
+1 GiB BAR mapping after writing "4" to /proc/self/clear_refs.
+
+Pass vmf->flags & FAULT_FLAG_WRITE to vmf_insert_pfn_pmd() and
+vmf_insert_pfn_pud() so write faults properly mark huge PFNMAP entries
+dirty and writable.
+
+Fixes: f9e54c3a2f5b ("vfio/pci: implement huge_fault support")
+Cc: stable@vger.kernel.org
+Cc: Ankit Agrawal <ankita@nvidia.com>
+Cc: Ritesh Harjani (IBM) <ritesh.list@gmail.com>
+Cc: David Matlack <dmatlack@google.com>
+Reviewed-by: James Houghton <jthoughton@google.com>
+Signed-off-by: Mina Almasry <almasrymina@google.com>
+---
+v3 -> v4:
+- Rebased onto vfio/next (no code changes).
+- Clarified commit message impact for arm64 without hardware DBM (avoids
+  an extra minor fault rather than livelocking).
+- Collected Reviewed-by from James Houghton.
+
+---
+ drivers/vfio/pci/vfio_pci_core.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/pci: fix huge_fault write handling and add selftest
+[PATCH v4 0/3] vfio/pci: fix huge_fault write handling and add selftest
+Author: Mina Almasry <almasrymina@google.com>
+
+Fix vfio_pci_vmf_insert_pfn() passing write=false to
+vmf_insert_pfn_pmd() and vmf_insert_pfn_pud(), which causes an infinite
+write page-fault loop when vma->vm_page_prot starts read-only (such as
+after soft-dirty clearing via /proc/<pid>/clear_refs in CRIU or live
+migration), and add a companion VFIO PCI selftest covering both
+read-then-write upgrade and initial write faults after clear_refs.
+
+Changes in v4:
+- Rebase onto latest vfio/next (1b9f56d5675f).
+- Patch 1/3: Clarify arm64 without hardware DBM impact in commit log
+  (avoids an extra minor fault rather than livelocking); collect
+  Reviewed-by from James Houghton; no code changes.
+- Patch 2/3: Validate in vfio_pci_find_mem_bar() that the matched BAR is
+  actually backed by memory via complementary pattern write/read-back
+  while temporarily enabling and restoring PCI_COMMAND_MEMORY, per Alex
+  Williamson and David Matlack.
+- Patch 3/3: Check /proc/self/smaps on the BAR VMA for "sd" in VmFlags
+  (present before clear_refs and cleared afterward) instead of checking
+  clear_refs write() for -EINVAL, preventing false passes when
+  CONFIG_MEM_SOFT_DIRTY is disabled, per Alex Williamson. Also read
+  runtime hpage_pmd_size from sysfs and check THPeligible in smaps, and
+  verify write/read-back of inverted and restored values on both
+  sub-tests.
+- Drop David Matlack's Reviewed-by tags on Patches 2/3 and 3/3 due to
+  the v4 changes.
+- Link to v3: https://lore.kernel.org/kvm/20261102230445.3993629-1-almasrymina@google.com/
+
+Changes in v3:
+- Add Patch 2/3 introducing vfio_pci_find_mem_bar() in libvfio to locate
+  a memory-backed BAR (or range within a BAR) from a table of known
+  devices (starting with QEMU's pci-testdev 1b36:0005 BAR 2), per David
+  Matlack.
+- Update Patch 3/3 (bar_write_fault_after_clear_refs) to require a known
+  memory-backed BAR >= SZ_2M via vfio_pci_find_mem_bar(), zap BAR
+  mappings via PCI_COMMAND_MEMORY before both sub-tests instead of
+  re-mmapping (addressing both David Matlack's and Sashiko's feedback),
+  and leave PCI_COMMAND_MEMORY enabled afterward.
+- Link to v2: https://lore.kernel.org/all/20261101062049.998160-1-almasrymina@google.com/
+
+Changes in v2:
+- Expand Patch 1/2 commit log with practical trigger scenarios (CRIU /
+  clear_refs soft-dirty clearing) for stable backport evaluation, per
+  Alex Williamson.
+- Drop the Assisted-by tag from Patch 1/2.
+- Add Patch 2/2 selftest in vfio_pci_device_test
+  (bar_write_fault_after_clear_refs), as suggested by Alex Williamson.
+- Link to v1: https://lore.kernel.org/all/20261024015540.538758-1-almasrymina@google.com/
+
+Mina Almasry (3):
+  vfio/pci: pass FAULT_FLAG_WRITE to vmf_insert_pfn_pmd/pud()
+  vfio: selftests: Add vfio_pci_find_mem_bar() helper
+  vfio: selftests: Test BAR write faults after clear_refs
+
+ drivers/vfio/pci/vfio_pci_core.c              |   6 +-
+ .../lib/include/libvfio/vfio_pci_device.h     |  10 ++
+ .../selftests/vfio/lib/vfio_pci_device.c      | 129 +++++++++++++++
+ .../selftests/vfio/vfio_pci_device_test.c     | 152 ++++++++++++++++++
+ 4 files changed, 295 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  ARM64 PMU Partitioning
+[PATCH v11 00/31] ARM64 PMU Partitioning
+Author: Colton Lewis <coltonlewis@google.com>
+
+This series creates a new PMU scheme on ARM, a partitioned PMU that
+allows reserving a subset of counters for more direct guest access,
+significantly reducing overhead. More details, including performance
+benchmarks, can be read in the v1 cover letter linked below.
+
+PMU partitioning is controlled via the KVM API using
+`KVM_ARM_VCPU_PMU_V3_ENABLE_PARTITION` and
+`KVM_ARM_VCPU_PMU_V3_SET_NR_COUNTERS` vCPU device attributes. When
+partitioning is enabled for a VM, userspace must explicitly configure a
+guest event counter count strictly less than the maximum general-purpose
+counters implemented by the PMU (leaving at least one general-purpose
+counter for the host) prior to calling `KVM_ARM_VCPU_PMU_V3_INIT`. The
+number of general-purpose counters implemented by each host PMU is
+exposed in sysfs at
+`/sys/bus/event_source/devices/<pmu>/caps/num_counters`. A QEMU patch
+demonstrating how to use the uAPI was sent separately alongside v10 [3].
+
+An overview of what this series accomplishes was presented at KVM
+Forum 2025. Slides [1] and video [2] are linked below.
+
+I recognize it may be a while before maintainers have time for this, so
+no rush and thanks for all your hard work.
+
+v11:
+
+* Rebase on top of v7.4-rc5 (0810bd27d7bbc).
+
+* Drop atomic __vcpu_rmw_sys_reg() (v10 13/33) and accumulate guest
+  overflow flags from IRQ/pseudo-NMI context in an atomic64_t on
+  struct kvm_pmu, draining them into PMOVSSET_EL0 outside interrupt
+  context (Oliver Upton).
+
+* Drop the local mdcr variable refactor in kvm_arm_setup_mdcr_el2()
+  (v10 15/33), as local_daif_save() already serializes updates to
+  vcpu->arch.mdcr_el2 (Oliver Upton).
+
+* Clean up kvm_arm_setup_mdcr_el2() and kvm_nested_setup_mdcr_el2():
+  replace the guest counter bound branch with KVM_BUG_ON(), publish
+  per-CPU host PMU enablement state from armv8pmu_start()/stop() into
+  KVM instead of decoding hardware MDCR_EL2/PMCR_EL0, cache HAS_PMUV3P5
+  in kvm_init_host_debug_data() to avoid per-load read_pmuver() traps
+  under nested virt, and add comments explaining nested HPMN and
+  hyp-context PMUSERENR_EL0 trapping (Oliver Upton).
+
+* Clean up kvm_pmu_apply_single_event_filter(): turn the out-of-range
+  counter check into KVM_BUG_ON(), expose and reuse
+  kvm_pmc_counts_at_el{0,1,2}() (including MDCR_EL2_HCCD on the cycle
+  counter), and drop unlikely() on is_hyp_ctxt() (Oliver Upton).
+
+* Drop redundant hdfg{r,w}tr_masks.res0 and hdfg{r,w}tr2_masks.res1
+  masking in arch/arm64/kvm/config.c (Oliver Upton).
+
+* Replace vEL1/vEL0 with EL1/EL0 in commit messages (Oliver Upton).
+
+* Collect Tested-by from James Clark across the series.
+
+Tool-assisted development note (generated-content.rst):
+The v11 review revisions and cover letter text were drafted and verified
+with AI coding assistance (Gemini) and pre-reviewed with Sashiko AI
+Review. All patches were built (arm64, CONFIG_ARM_PMU=n, 32-bit arm) and
+tested across 3-level nested runs on bare-metal Neoverse V2 and
+AmpereOne hosts.
+
+v10:
+https://lore.kernel.org/kvmarm/20261119185215.632334-1-coltonlewis@google.com/
+
+v9:
+https://lore.kernel.org/kvmarm/20260924172928.2110956-1-coltonlewis@google.com/
+
+v8:
+https://lore.kernel.org/kvmarm/20260612192909.1153907-1-coltonlewis@google.com/
+
+v7:
+https://lore.kernel.org/kvmarm/20260504211813.1804997-1-coltonlewis@google.com/
+
+v6:
+https://lore.kernel.org/kvmarm/20260209221414.2169465-1-coltonlewis@google.com/
+
+v5:
+https://lore.kernel.org/kvmarm/20251209205121.1871534-1-coltonlewis@google.com/
+
+v4:
+https://lore.kernel.org/kvmarm/20250714225917.1396543-1-coltonlewis@google.com/
+
+v3:
+https://lore.kernel.org/kvm/20250626200459.1153955-1-coltonlewis@google.com/
+
+v2:
+https://lore.kernel.org/kvm/20250620221326.1261128-1-coltonlewis@google.com/
+
+v1:
+https://lore.kernel.org/kvm/20250602192702.2125115-1-coltonlewis@google.com/
+
+[1] https://gitlab.com/qemu-project/kvm-forum/-/raw/main/_attachments/2025/Optimizing__itvHkhc.pdf
+[2] https://www.youtube.com/watch?v=YRzZ8jMIA6M&list=PLW3ep1uCIRfxwmllXTOA2txfDWN6vUOHp&index=9
+[3] https://lore.kernel.org/kvmarm/20261119185251.638036-1-coltonlewis@google.com/
+
+Colton Lewis (30):
+  arm64: cpufeature: Add cpucap for HPMN0
+  KVM: arm64: Reorganize PMU functions
+  KVM: arm64: Use nr_pmu_counters in kvm_pmu_implemented_counter_mask()
+  KVM: arm64: Ignore HPMN for userspace PMU register access
+  perf: arm_pmuv3: Generalize counter bitmasks
+  perf: arm_pmuv3: Move counter allocation mask to per-CPU struct
+    pmu_hw_events
+  perf: arm_pmuv3: Check cntr_mask before using pmccntr
+  perf: arm_pmuv3: Allocate counter indices from high to low
+  perf: arm_pmuv3: Expose number of general-purpose counters in sysfs
+  KVM: arm64: Add initial scaffolding for Partitioned PMU
+  KVM: arm64: Set up FGT for Partitioned PMU
+  KVM: arm64: Add Partitioned PMU register trap handlers
+  KVM: arm64: Set up MDCR_EL2 to handle a Partitioned PMU
+  KVM: arm64: Context swap Partitioned PMU guest registers
+  KVM: arm64: Enforce PMU event filter at vcpu_load()
+  perf: Add perf_pmu_resched_update()
+  perf/core: Prioritize kernel-owned pinned events when scheduling
+    groups
+  KVM: arm64: Allow kvm_vcpu_pmu_resync_el0() to resync filters in
+    process context
+  KVM: arm64: Apply dynamic guest counter reservations
+  KVM: arm64: Implement lazy PMU context swaps
+  perf: arm_pmuv3: Handle IRQs for Partitioned PMU guest counters
+  KVM: arm64: Detect overflows for the Partitioned PMU
+  KVM: arm64: Multiplex PMCR_EL0.E and MDCR_EL2.HPME for sub-partitioned
+    L1
+  KVM: arm64: Emulate mismatched LP and HLP overflow widths for
+    sub-partitioned L1
+  KVM: arm64: Emulate trapped PMSWINC_EL0 writes for Partitioned PMU
+  KVM: arm64: Forward FGT traps for PMXEVTYPER_EL0 and PMXEVCNTR_EL0
+  KVM: arm64: Support zero event counters on Partitioned PMU without
+    HPMN0
+  KVM: arm64: Add vCPU device attr to partition the PMU
+  KVM: selftests: Add find_bit to KVM library
+  KVM: arm64: selftests: Add test case for Partitioned PMU
+
+Marc Zyngier (1):
+  KVM: arm64: Reorganize PMU includes
+
+ Documentation/virt/kvm/devices/vcpu.rst       |   57 +-
+ arch/arm/include/asm/arm_pmuv3.h              |   13 +
+ arch/arm64/include/asm/arm_pmuv3.h            |    7 +-
+ arch/arm64/include/asm/kvm_host.h             |   20 +-
+ arch/arm64/include/asm/kvm_types.h            |    6 +-
+ arch/arm64/include/uapi/asm/kvm.h             |    2 +
+ arch/arm64/kernel/cpufeature.c                |   11 +-
+ arch/arm64/kvm/Makefile                       |    2 +-
+ arch/arm64/kvm/arm.c                          |    4 +-
+ arch/arm64/kvm/config.c                       |   76 +-
+ arch/arm64/kvm/debug.c                        |   62 +-
+ arch/arm64/kvm/emulate-nested.c               |   25 +-
+ arch/arm64/kvm/nested.c                       |   57 +-
+ arch/arm64/kvm/pmu-direct.c                   | 1296 +++++++++++++++++
+ arch/arm64/kvm/pmu-emul.c                     |  827 +----------
+ arch/arm64/kvm/pmu.c                          |  883 ++++++++++-
+ arch/arm64/kvm/sys_regs.c                     |  202 ++-
+ arch/arm64/tools/cpucaps                      |    1 +
+ arch/arm64/tools/sysreg                       |    6 +-
+ drivers/perf/arm_pmu.c                        |   18 +-
+ drivers/perf/arm_pmuv3.c                      |  123 +-
+ include/kvm/arm_pmu.h                         |  131 ++
+ include/linux/perf/arm_pmu.h                  |    2 +
+ include/linux/perf/arm_pmuv3.h                |   14 +-
+ include/linux/perf_event.h                    |    3 +
+ kernel/events/core.c                          |   79 +-
+ tools/include/perf/arm_pmuv3.h                |   12 +-
+ tools/testing/selftests/kvm/Makefile.kvm      |    1 +
+ .../selftests/kvm/arm64/vpmu_counter_access.c |  217 ++-
+ tools/testing/selftests/kvm/lib/find_bit.c    |    2 +
+ 30 files changed, 3165 insertions(+), 994 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/pci: let a variant driver report the size of a BAR
+[PATCH v2 1/2] vfio/pci: let a variant driver report the size of a BAR
+Author: Simon Song <xinmengs@nvidia.com>
+
+A variant driver may expose a BAR smaller than the physical PCI
+resource, as hisi_acc_vfio_pci does to hide migration control registers
+in the upper half of BAR2.
+
+Previously, such a driver had to intercept region info, read, write and
+mmap itself, while configuration space BAR sizing, ioeventfd and dma-buf
+export still used the physical resource length.
+
+Add a get_bar_len() callback to struct vfio_pci_device_ops and use its
+return value, capped at the PCI resource length, across standard BAR
+handling in the VFIO PCI core. Disable mmap when a BAR is shortened to a
+size that is not page aligned, so that a page-granularity mmap or DMA
+mapping cannot expose the hidden part of the BAR.
+
+Suggested-by: Alex Williamson <alex@shazbot.org>
+Signed-off-by: Simon Song <xinmengs@nvidia.com>
+---
+ drivers/vfio/pci/vfio_pci_config.c |  7 ++++---
+ drivers/vfio/pci/vfio_pci_core.c   | 20 +++++++++++++++++---
+ drivers/vfio/pci/vfio_pci_dmabuf.c |  2 +-
+ drivers/vfio/pci/vfio_pci_rdwr.c   |  5 ++---
+ include/linux/vfio_pci_core.h      | 26 ++++++++++++++++++++++++++
+ 5 files changed, 50 insertions(+), 10 deletions(-)
+
+----------------------------------------------------------------------
+
+Exist: [PATCH v2 1/2] vfio/pci: let a variant driver report the size of a BAR
+ Skip: [PATCH v2 0/2] vfio/pci: let a variant driver report the size of a BAR
+New:  vhost: limit indirect descriptors walked per chain
+[PATCH] vhost: limit indirect descriptors walked per chain
+Author: Andrew Stellman <bugs@stellman-greene.com>
+
+
+vhost_get_vq_desc_n() follows NEXT on a descriptor that also has
+VRING_DESC_F_INDIRECT set, and get_indirect() applies its 65536-entry
+limit to each table separately. A guest can chain up to vq->num
+indirect tables in one request and make the worker walk all of them.
+
+Count the indirect descriptors walked for the whole chain and fail the
+request with -E2BIG above 65536. A chain that walks more than 65536
+indirect descriptors in total is now rejected; VIRTIO 1.3 2.7.5.3.1
+forbids setting INDIRECT and NEXT together, so a conforming chain has
+one table.
+
+The issue was found by Claude Opus 5.5 and Claude Sonnet 5.5 running
+Quality Playbook, an LLM-driven code review tool:
+https://github.com/andrewstellman/quality-playbook
+The fix was drafted with OpenAI GPT-6 (Codex), and this changelog with
+OpenAI GPT-6 (Codex) and Claude Sonnet 5.5; both were reviewed by me.
+
+Fixes: 3a4d5c94e959 ("vhost_net: a kernel-level virtio server")
+Signed-off-by: Andrew Stellman <astellman@stellman-greene.com>
+---
+Tested on mainline b3b75d4f18c4 in arm64 QEMU/HVF with KASAN and
+preempt=none: before the patch, a request chaining 256 tables on a
+256-entry ring took 0.376 s and one chaining 1024 tables on a
+1024-entry ring took 1.484 s; with the patch the request was rejected.
+
+A reproducer is available on request.
+
+ drivers/vhost/vhost.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vringh: bound indirect descriptors walked per request
+[PATCH] vringh: bound indirect descriptors walked per request
+Author: Andrew Stellman <bugs@stellman-greene.com>
+
+
+__vringh_iov() bounds a walk through an indirect table only by the
+length its descriptor claims. A guest can set NEXT in entry 0 to point
+back at itself, so each step adds the same entry to the iovec until the
+claimed count is reached. With vdpa_sim_net, a control queue request
+claiming 300000 entries grew the iovec array past KMALLOC_MAX_SIZE and
+___kmalloc_large_node() warned, on mainline 7.4.0-rc6 with no test
+changes:
+
+[  170.203838] ------------[ cut here ]------------
+[  170.203843] WARNING: mm/slub.c:5459 at ___kmalloc_large_node+0x120/0x140, CPU#7: vDPA sim worker/338
+[  170.203857] Modules linked in:
+[  170.203863] CPU: 7 UID: 0 PID: 338 Comm: vDPA sim worker Not tainted 7.4.0-rc6 #1 PREEMPT(full) 
+[  170.203866] Hardware name: linux,dummy-virt (DT)
+[  170.203868] pstate: 21400005 (nzCv daif +PAN -UAO -TCO +DIT -SSBS BTYPE=--)
+[  170.203871] pc : ___kmalloc_large_node+0x120/0x140
+[  170.203874] lr : __kmalloc_node_track_caller_noprof+0x348/0x458
+[  170.203877] sp : ffff8000826177a0
+[  170.203878] x29: ffff8000826177a0 x28: ffffc3519ec98bd0 x27: 0000000000000000
+[  170.203882] x26: 0000000000800000 x25: 0000000000000000 x24: 00000000ffffffff
+[  170.203885] x23: 0000000000400000 x22: 0000000000800000 x21: 0000000000000001
+[  170.203888] x20: 0000000000000820 x19: ffff0000eec00000 x18: ffff0000e0a92190
+[  170.203891] x17: ffffc3519ec9d97c x16: ffffc3519ec998b4 x15: 0000ff85cdd5a400
+[  170.203894] x14: 0000000000000000 x13: 0000000000000000 x12: ffff8000826176e8
+[  170.203897] x11: 1ffff000104c2f3d x10: 0000000000080000 x9 : ffff0000e0a921e0
+[  170.203900] x8 : 1fffe0001c152439 x7 : 0000000010000800 x6 : 0000000000000000
+[  170.203903] x5 : 0000000000000000 x4 : ffff0000e2978000 x3 : ffffc3519ec998b4
+[  170.203906] x2 : 00000000ffffffff x1 : 0000000000000001 x0 : ffffc351a31f2000
+[  170.203909] Call trace:
+[  170.203912]  ___kmalloc_large_node+0x120/0x140 (P)
+[  170.203920]  __kmalloc_node_track_caller_noprof+0x348/0x458
+[  170.203923]  krealloc_node_align_noprof+0x19c/0x360
+[  170.203927]  __vringh_iov+0x854/0xb84
+[  170.203930]  vringh_getdesc_iotlb+0x394/0x778
+[  170.203932]  vdpasim_net_work+0x36c/0xd94
+[  170.203935]  vdpasim_work_fn+0x78/0x170
+[  170.203939]  kthread_worker_fn+0x21c/0x438
+[  170.203944]  kthread+0x36c/0x41c
+[  170.203947]  ret_from_fork+0x10/0x20
+[  170.203951] ---[ end trace 0000000000000000 ]---
+
+Return -E2BIG once a request has walked more than 65536 indirect
+entries.
+
+The issue was found by Claude Opus 5.5 running Quality Playbook, an
+LLM-driven code review tool:
+https://github.com/andrewstellman/quality-playbook
+The fix was drafted with OpenAI GPT-6 (Codex), and this changelog with
+OpenAI GPT-6 (Codex) and Claude Sonnet 5.5; both were reviewed by me.
+
+Fixes: f87d0fbb5798 ("vringh: host-side implementation of virtio rings.")
+Signed-off-by: Andrew Stellman <astellman@stellman-greene.com>
+---
+Tested on mainline b3b75d4f18c4fe2f2be3cb718095483d46330808 in arm64
+QEMU/HVF with KASAN and vdpa_sim_net: the 300000-entry request produced
+the warning above before the fix and "Too many indirect descriptors"
+with no warning after, and a normal two-descriptor request completed in
+both.
+
+A reproducer is available on request.
+
+ drivers/vhost/vringh.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vhost: log all IOTLB segments of used-ring writes
+[PATCH] vhost: log all IOTLB segments of used-ring writes
+Author: Andrew Stellman <bugs@stellman-greene.com>
+
+
+With a device IOTLB, log_used() stores the segment count from
+translate_desc() in ret and then reuses ret for each log_write_hva()
+result. The first successful call sets ret to 0 and ends the loop, so
+when dirty logging is on and a used-ring write spans more than one
+device-IOTLB mapping, only the first segment is marked in the dirty log.
+
+Keep the segment count in a separate variable.
+
+The issue was found by Claude Opus 5.5, Claude Sonnet 5.5 and Claude
+Haiku 5.5 running Quality Playbook, an LLM-driven code review tool:
+https://github.com/andrewstellman/quality-playbook
+The fix was drafted with OpenAI GPT-6 (Codex), and this changelog with
+OpenAI GPT-6 (Codex) and Claude Sonnet 5.5; both were reviewed by me.
+
+Fixes: cc5e71075947 ("vhost: log dirty page correctly")
+Signed-off-by: Andrew Stellman <astellman@stellman-greene.com>
+---
+Tested on mainline b3b75d4f18c4 (after 7.4-rc6) in arm64 QEMU with
+KASAN: with dirty logging on and a used-ring write split across two
+IOTLB mappings, the second page was written but its dirty bit stayed
+clear before the change and was set after it.
+
+A reproducer is available on request.
+
+ drivers/vhost/vhost.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: s390: Fix minor UB issue
+[PATCH v2 1/6] KVM: s390: Fix minor UB issue
+Author: Claudio Imbrenda <imbrenda@linux.ibm.com>
+
+Since state->bits is an array of u8, the value gets promoted to
+(signed) int when performing the shift, which might shift things into
+the sign bit, which in turn is UB.
+
+Fix by casting to unsigned long.
+
+Fixes: 7b368470e1a4 ("KVM: s390: KVM page table management functions: CMMA")
+Cc: stable@vger.kernel.org
+Signed-off-by: Claudio Imbrenda <imbrenda@linux.ibm.com>
+Reviewed-by: Christian Borntraeger <borntraeger@linux.ibm.com>
+---
+ arch/s390/kvm/gmap/dat.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: s390: Last fix series for 7.4
+[PATCH v2 0/6] KVM: s390: Last fix series for 7.4
+Author: Claudio Imbrenda <imbrenda@linux.ibm.com>
+
+99 bugs in the code, 99 bugs in the code! Take one down, patch it
+around. 2147483648 bugs in the code.
+
+Anyway, this is the last fix series for 7.4, the rest will have to go
+in 7.5.
+
+v1->v2:
+* Drop patch 2
+* Remove unused kvm parameter in get_top_gisa_isc() 
+
+Claudio Imbrenda (6):
+  KVM: s390: Fix minor UB issue
+  KVM: s390: Return proper error if kvm_s390_fixup_prefix() fails
+  KVM: s390: Properly unmap prefixes when moving or deleting memslots
+  KVM: s390: Fix NULL ptr dereferences in case of gisa race
+  KVM: s390: Prevent leak in dat_set_asce_limit()
+  KVM: s390: Fix noinstr for sie64a()
+
+ arch/s390/include/asm/kvm_host_s390.h |  7 +---
+ arch/s390/kvm/gmap/dat.c              | 60 +++++++++++++++++++++------
+ arch/s390/kvm/gmap/gmap.c             | 12 ++----
+ arch/s390/kvm/gmap/kvm_mmu.c          |  2 +
+ arch/s390/kvm/s390/interrupt.c        | 52 +++++++++++++----------
+ arch/s390/kvm/s390/s390.c             |  9 ++--
+ arch/s390/kvm/s390/vsie.c             |  3 +-
+ 7 files changed, 91 insertions(+), 54 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/mlx5: fix page list indexing in mlx5vf_add_pages() error path
+[PATCH] vfio/mlx5: fix page list indexing in mlx5vf_add_pages() error path
+Author: Thomas Fourier <fourier.thomas@gmail.com>
+
+mlx5vf_add_pages() takes a 'struct page ***page_list', but its error
+path frees the already allocated pages with '*page_list[i]', which is
+parsed as '*(page_list[i])'. For i >= 1 this indexes past the caller's
+single 'struct page **' variable (buf->page_list or recv_buf->page_list)
+and dereferences whatever follows it in the structure.
+
+When alloc_pages_bulk() partially fills the array and a later call
+returns 0 (e.g. memcg limit hit with GFP_KERNEL_ACCOUNT), this leads to
+an invalid pointer dereference and __free_page() on a bogus page, while
+the really allocated pages are leaked.
+
+Use '(*page_list)[i]' instead.
+
+Fixes: 089803c40193 ("vfio/mlx5: Enable the DMA link API")
+Signed-off-by: Thomas Fourier <fourier.thomas@gmail.com>
+---
+ drivers/vfio/pci/mlx5/cmd.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: selftests: Don't test invalid values for NV's view of ID_AA64DFR0_EL1.DoubleLock
+[PATCH] KVM: arm64: selftests: Don't test invalid values for NV's view of ID_AA64DFR0_EL1.DoubleLock
+Author: Marc Zyngier <maz@kernel.org>
+
+Since 49da9872a6a6f ("KVM: arm64: nv: Don't erroneously claim
+FEAT_DoubleLock for NV VMs"), we accept userspace claiming that
+FEAT_DoubleLock is implemented even if we don't support it with NV
+(and blindly ignore the invalid value write).
+
+As a result, set_id_regs fails at the very first hurdle, once more
+proving that *nobody* runs these tests for real.
+
+Nonetheless, and in anticipation of even more brokenness, let's
+create differenciated check-lists for EL1 and EL2, and exclude
+ID_AA64DFR0_EL1.DoubleLock from the EL2 list.
+
+Similarly, ID_DFR0_EL1 is dropped from the EL2 testing, as we are
+not in the parallel universe where AArch32 and NV actually coexist.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ .../testing/selftests/kvm/arm64/set_id_regs.c | 49 ++++++++++++++++---
+ 1 file changed, 43 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  crypto/ccp/tio: Keep the SEV-TIO host state in the TSM device driver data
+[PATCH kernel 1/4] crypto/ccp/tio: Keep the SEV-TIO host state in the TSM device driver data
+Author: Alexey Kardashevskiy <aik@amd.com>
+
+struct sev_device carries two SEV-TIO host pointers, tsmdev and tio_status,
+which makes ccp the owner of the TSM state although only the TSM code uses
+it.
+
+Make the TIO status the driver data of the TSM device, which is a child of
+the PSP device (struct sev_tio_host), and drop both pointers from struct
+sev_device. tsm_dev_to_sev() now returns the driver data instead of walking
+up to the PSP device. The TSM device is found by looking for the child of
+the PSP device when it needs to be destroyed, and struct tio_dsm does not
+need a pointer to struct sev_device anymore.
+
+tsm_register() exposes the TSM device before its driver data can be set so
+dsm_probe() refuses devices until the data is there.
+
+No functional change otherwise.
+
+Signed-off-by: Alexey Kardashevskiy <aik@amd.com>
+---
+ drivers/crypto/ccp/sev-dev-tio.h |  9 ++-
+ drivers/crypto/ccp/sev-dev.h     |  5 --
+ drivers/crypto/ccp/sev-dev-tio.c |  2 +-
+ drivers/crypto/ccp/sev-dev-tsm.c | 79 ++++++++++++++------
+ drivers/crypto/ccp/sev-dev.c     |  6 +-
+ 5 files changed, 67 insertions(+), 34 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  Move AMD SEV TIO host driver to drivers/attestation
+[PATCH kernel 0/4] Move AMD SEV TIO host driver to drivers/attestation
+Author: Alexey Kardashevskiy <aik@amd.com>
+
+Here is an attempt to move the AMD SEV TIO code from the CCP driver
+to the new attestation subsystem so attestation code lives under
+one umbrealla and the CCP driver does not know about TSM and simply
+forwards SEV TIO commands to the PSP.
+
+The previous conversation is here:
+https://lore.kernel.org/r/20261209144446.GR139675@nvidia.com
+
+This is based on 3 weeks old kvm/master +
+[PATCH tsm v2 0/4] Start building drivers/attestation
+and pushed here:
+https://github.com/aik/linux/commits/fe024c0dcb0756dfc61f9d526b24711d3deb610f
+which is a part of:
+https://github.com/aik/linux/commits/tsm-next-wip/
+
+Please comment. Thanks.
+
+
+
+Alexey Kardashevskiy (4):
+  crypto/ccp/tio: Keep the SEV-TIO host state in the TSM device driver
+    data
+  crypto/ccp/tio: Do not ask the TIO code for the SEV-TIO command
+    lengths
+  crypto/ccp/tio: Let KVM create and destroy the SEV-TIO host TSM
+  crypto/ccp/tio: Move the SEV-TIO host TSM to
+    drivers/attestation/amd/host as a module
+
+ drivers/attestation/Kconfig                                |   1 +
+ drivers/attestation/amd/host/Kconfig                       |  12 ++
+ drivers/attestation/Makefile                               |   1 +
+ drivers/attestation/amd/host/Makefile                      |   3 +
+ drivers/crypto/ccp/Makefile                                |   4 -
+ arch/x86/include/asm/sev.h                                 |  17 ++
+ drivers/{crypto/ccp => attestation/amd/host}/sev-dev-tio.h |  13 +-
+ drivers/crypto/ccp/sev-dev.h                               |  11 --
+ include/linux/psp-sev.h                                    |   1 +
+ arch/x86/kvm/svm/sev.c                                     |   4 +
+ drivers/{crypto/ccp => attestation/amd/host}/sev-dev-tio.c |  27 +---
+ drivers/{crypto/ccp => attestation/amd/host}/sev-dev-tsm.c | 163 +++++++++++++++-----
+ drivers/crypto/ccp/sev-dev.c                               |  66 ++++----
+ MAINTAINERS                                                |   2 -
+ 14 files changed, 214 insertions(+), 111 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Revert "KVM: arm64: Load the vcpu in KVM_SET_VCPU_EVENTS"
+[PATCH] KVM: arm64: Revert "KVM: arm64: Load the vcpu in KVM_SET_VCPU_EVENTS"
+Author: Marc Zyngier <maz@kernel.org>
+
+This reverts commit 5651590be08a6dc7e36cbef415c8f23af1cda4d9.
+
+Directly loading the vcpu on event injection opens a can of worm:
+Nothing says that the vcpu is in a state where an exception can be
+reliably injected, as it may not have been initialised yet, and
+the state is essentially unknown.
+
+The correct way to handle that is to ensure that the VM has gone
+through an init phase beforehand, which is being handled by
+separate changes (as per the link below).
+
+Fixes: 5651590be08a6 ("KVM: arm64: Load the vcpu in KVM_SET_VCPU_EVENTS")
+Link: https://lore.kernel.org/r/20261207142851.3709151-2-justin.he@arm.com
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+Cc: Dan Carpenter <dan@pereq.eu>
+Cc: stable@vger.kernel.org
+---
+ arch/arm64/kvm/arm.c | 8 ++------
+ 1 file changed, 2 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  treewide: Rename dma_buf_(un)map_attachment() to
+[PATCH 01/17] treewide: Rename dma_buf_(un)map_attachment() to
+Author: Alistair Popple <apopple@nvidia.com>
+
+
+These map and unmap functions only work with SGT importers. Rename them,
+and their _unlocked variants, so the scatterlist based interface is
+clearly named as such before further mapping types are added.
+
+Signed-off-by: Jason Gunthorpe <jgg@nvidia.com>
+Signed-off-by: Alistair Popple <apopple@nvidia.com>
+---
+ drivers/accel/amdxdna/amdxdna_gem.c                |  6 +--
+ drivers/accel/ivpu/ivpu_gem.c                      |  6 +--
+ drivers/accel/qaic/qaic_data.c                     |  6 +--
+ drivers/dma-buf/dma-buf.c                          | 58 +++++++++++-----------
+ drivers/gpu/drm/amd/amdgpu/amdgpu_ttm.c            |  4 +-
+ drivers/gpu/drm/armada/armada_gem.c                | 16 +++---
+ drivers/gpu/drm/drm_prime.c                        |  6 +--
+ drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c         |  8 +--
+ drivers/gpu/drm/i915/gem/i915_gem_object.c         |  2 +-
+ .../gpu/drm/i915/gem/selftests/i915_gem_dmabuf.c   |  4 +-
+ drivers/gpu/drm/omapdrm/omap_gem_dmabuf.c          |  4 +-
+ drivers/gpu/drm/tegra/gem.c                        | 14 +++---
+ drivers/gpu/drm/virtio/virtgpu_prime.c             |  8 +--
+ drivers/gpu/drm/xe/xe_bo.c                         | 16 +++---
+ drivers/iio/industrialio-buffer.c                  |  6 +--
+ drivers/infiniband/core/umem_dmabuf.c              |  8 +--
+ drivers/media/common/videobuf2/videobuf2-core.c    |  2 +-
+ .../media/common/videobuf2/videobuf2-dma-contig.c  |  8 +--
+ drivers/media/common/videobuf2/videobuf2-dma-sg.c  |  4 +-
+ .../media/platform/nvidia/tegra-vde/dmabuf-cache.c |  6 +--
+ drivers/misc/fastrpc.c                             |  6 +--
+ drivers/nvme/host/pci-dmabuf.c                     |  6 +--
+ drivers/usb/gadget/function/f_fs.c                 |  4 +-
+ drivers/xen/gntdev-dmabuf.c                        |  8 +--
+ include/linux/dma-buf.h                            | 27 +++++-----
+ io_uring/zcrx.c                                    |  6 +--
+ net/core/devmem.c                                  |  8 +--
+ 27 files changed, 129 insertions(+), 128 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  dma-buf: Introduce dma_shared_buf and dma_addr_list
+[PATCH 00/17] dma-buf: Introduce dma_shared_buf and dma_addr_list
+Author: Alistair Popple <apopple@nvidia.com>
+
+This series is a continuation and rework of the DMA-buf mapping types
+series based on feedback from the DMA-buf maintainers.
+
+It aims to allow removing sg_table usage from dma-buf whilst also
+removing the private interconnect hack in iommufd. This also allows
+iommufd to map other dma-bufs. The aim of this initial version is to
+gather further feedback on the design direction.
+
+It is a simplification of the dma mapping types series [1]. Instead of
+trying to solve both the data-type and buffer placement problem in a
+single series it focusses on the data-types and the usage model for
+those. Buffer placement can be dealt with at a later time.
+
+The Intel Xe driver is converted to the new interfaces as an example of
+how an importer and exporter can be converted to not use sg_table. Other
+exporters are converted as well.
+
+The basic flow of the patches is:
+
+1) Introduce struct dma_shared_buf, an opaque object holding a buffer
+   as mapped for one importer. The exporter allocates, maps and frees it
+   using the dma-shared-buf API. The shared buffer object is opaque to
+   both exporter and importer to ensure neither can access the private
+   fields of the other.
+
+2) Introduce the types of mapping an importer can accept as a bitmask.
+
+3) Add dma-shared-buf mapping API for exporters to map each type from
+   a list of physical locations including a P2PDMA provider if they are
+   PCIe MMIO. Also adds a generic dma_shared_buf_map() helper to create
+   mappings which exporters can choose to use for most common cases.
+
+4) Add two new dma_buf_ops - map() and unmap() - which exporters
+   implement using the dma_shared_buf API instead of returning an
+   sg_table. dma_buf_map_sgt() also works with these so unconverted
+   importers continue to function with converted exporters.
+
+5) Add functions dma_buf_map_shared_buf() and dma_buf_unmap_shared_buf()
+   that converted/new importers use to obtain the dma_shared_buf.
+   Addresses to program into HW are read with the dma-shared-buf API for
+   the type they were given.
+
+6) Convert some exporters (vfio/pci, RDMA/uverbs and Xe) to map with
+   the dma-shared-buf helpers instead of sg_tables.
+
+7) Let iommufd import through dma_buf_map_shared_buf() like any other
+   importer and remove the private vfio interface.
+
+8) Convert an importer (Intel Xe) to map a dma_addr_list as an example.
+
+Once all the exporter and importer conversions are done this would
+permit the removal of sg_table from dma-buf entirely.
+
+This series deals with isolating importer and exporter data-types
+from each other. It also doesn't change the overall flow of DMA-buf -
+exporters still create the mappings on behalf of importers and do the
+unmap which was a requirement from Christian König and Dave Airlie. It
+also doesn't add any kind of middle-layer, instead adding a low-level
+API in the form of dma-shared-buf which exporters can call to create
+mappings and unmap.
+
+[1] - https://lore.kernel.org/dri-devel/20261120-dma_mapping_type_v4-v3-0-c0183a409bdf@nvidia.com/
+
+Signed-off-by: Alistair Popple <apopple@nvidia.com>
+---
+Changes since RFC:
+- struct dma_shared_buf is now the opaque object shared between importer
+  and exporter instead of a container for the exporter's physical
+  ranges, which are passed to the helpers as arguments.
+- Exporters call the mapping helpers directly from map()/unmap() and
+  return the mapped dma_shared_buf, rather than returning physical
+  ranges for the core to map.
+- Importers pass a bitmask of the types they accept to a single
+  dma_buf_map_shared_buf() and read the result with a helper for the
+  type they were given.
+- No implicit conversion between sg_table and dma_addr_list.
+- PCIe P2P split into its own types.
+- iommufd goes through the same path as every other importer.
+- Added dma_shared_buf_map() to pick a type for exporters.
+- Use the existing struct dma_vec, moved to linux/types.h, for the
+  ranges of a dma_addr_list instead of adding struct dma_addr_range
+  (Robin).
+- Only set DMA_ATTR_MMIO for P2P mappings which go through the host
+  bridge (Leon).
+- Keep nr_ranges and bus_addr together in struct dma_addr_list to reduce
+  holes (Geert).
+- Fix an overflow on 32-bit when calculating the number of sg_table
+  entries (Sashiko).
+- Link to RFC: https://patch.msgid.link/20261201-dmabuf_shared_buf_v1_xe_rc5-v1-0-b672717c7fc9@nvidia.com
+
+---
+Alistair Popple (16):
+      types: Move struct dma_vec to linux/types.h
+      dma-shared-buf: Add struct dma_shared_buf
+      dma-shared-buf: Add dma_shared_buf_map_sgt()
+      dma-shared-buf: Add dma_shared_buf_ranges_from_pages()
+      dma-shared-buf: Add dma_shared_buf_map_iommufd()
+      dma-shared-buf: Add dma_shared_buf_map()
+      dma-buf: Factor out the pin and fence wait around the exporter's map
+      dma-buf: Allow exporters to map with the dma_shared_buf helpers
+      dma-buf: Add dma_buf_map_shared_buf() for importers
+      vfio/pci: Map with the dma_shared_buf helpers
+      RDMA/uverbs: Map with the dma_shared_buf helpers
+      dma-buf: Remove dma_buf_phys_vec_to_sgt() and dma_buf_free_sgt()
+      iommufd: Map DMA-bufs with dma_buf_map_shared_buf()
+      vfio/pci: Remove vfio_pci_dma_buf_iommufd_map()
+      drm/xe/dma-buf: Map with the dma_shared_buf helpers
+      drm/xe: Import DMA-bufs as a DMA address list
+
+Jason Gunthorpe (1):
+      treewide: Rename dma_buf_(un)map_attachment() to dma_buf_(un)map_sgt()
+
+ MAINTAINERS                                        |  11 +
+ drivers/accel/amdxdna/amdxdna_gem.c                |   6 +-
+ drivers/accel/ivpu/ivpu_gem.c                      |   6 +-
+ drivers/accel/qaic/qaic_data.c                     |   6 +-
+ drivers/dma-buf/Makefile                           |   3 +-
+ drivers/dma-buf/dma-buf-mapping.c                  | 261 --------
+ drivers/dma-buf/dma-buf.c                          | 329 ++++++++--
+ drivers/dma-buf/dma-shared-buf-priv.h              |  16 +
+ drivers/dma-buf/dma-shared-buf.c                   | 725 +++++++++++++++++++++
+ drivers/gpu/drm/amd/amdgpu/amdgpu_ttm.c            |   4 +-
+ drivers/gpu/drm/armada/armada_gem.c                |  16 +-
+ drivers/gpu/drm/drm_prime.c                        |   6 +-
+ drivers/gpu/drm/i915/gem/i915_gem_dmabuf.c         |   8 +-
+ drivers/gpu/drm/i915/gem/i915_gem_object.c         |   2 +-
+ .../gpu/drm/i915/gem/selftests/i915_gem_dmabuf.c   |   4 +-
+ drivers/gpu/drm/omapdrm/omap_gem_dmabuf.c          |   4 +-
+ drivers/gpu/drm/tegra/gem.c                        |  14 +-
+ drivers/gpu/drm/virtio/virtgpu_prime.c             |   8 +-
+ drivers/gpu/drm/xe/xe_bo.c                         |  90 ++-
+ drivers/gpu/drm/xe/xe_bo_types.h                   |  14 +
+ drivers/gpu/drm/xe/xe_dma_buf.c                    |  91 +--
+ drivers/gpu/drm/xe/xe_ggtt.c                       |   2 +-
+ drivers/gpu/drm/xe/xe_pt.c                         |   4 +-
+ drivers/gpu/drm/xe/xe_res_cursor.h                 |  78 +++
+ drivers/gpu/drm/xe/xe_ttm_vram_mgr.c               | 115 ++--
+ drivers/gpu/drm/xe/xe_ttm_vram_mgr.h               |  13 +-
+ drivers/gpu/drm/xe/xe_vram.c                       |  21 +
+ drivers/gpu/drm/xe/xe_vram.h                       |   2 +
+ drivers/iio/industrialio-buffer.c                  |   6 +-
+ drivers/infiniband/core/umem_dmabuf.c              |   8 +-
+ drivers/infiniband/core/uverbs_std_types_dmabuf.c  |  35 +-
+ drivers/iommu/iommufd/io_pagetable.h               |   9 +-
+ drivers/iommu/iommufd/iommufd_private.h            |   8 -
+ drivers/iommu/iommufd/pages.c                      | 256 ++++----
+ drivers/iommu/iommufd/selftest.c                   |  63 +-
+ drivers/media/common/videobuf2/videobuf2-core.c    |   2 +-
+ .../media/common/videobuf2/videobuf2-dma-contig.c  |   8 +-
+ drivers/media/common/videobuf2/videobuf2-dma-sg.c  |   4 +-
+ .../media/platform/nvidia/tegra-vde/dmabuf-cache.c |   6 +-
+ drivers/misc/fastrpc.c                             |   6 +-
+ drivers/nvme/host/pci-dmabuf.c                     |   6 +-
+ drivers/usb/gadget/function/f_fs.c                 |   4 +-
+ drivers/vfio/pci/vfio_pci_dmabuf.c                 |  68 +-
+ drivers/xen/gntdev-dmabuf.c                        |   8 +-
+ include/linux/dma-buf-mapping.h                    |  17 -
+ include/linux/dma-buf.h                            |  71 +-
+ include/linux/dma-shared-buf.h                     | 139 ++++
+ include/linux/dmaengine.h                          |  10 -
+ include/linux/types.h                              |  10 +
+ include/linux/vfio_pci_core.h                      |   3 -
+ io_uring/zcrx.c                                    |   6 +-
+ net/core/devmem.c                                  |   8 +-
+ 52 files changed, 1796 insertions(+), 824 deletions(-)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From d5191c681d to 6b1f953c01
+KVM mailing list update from d5191c681d to 6b1f953c01
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     29 google.com
+      6 kernel.org
+      3 huawei.com
+      3 arm.com
+      2 kylinos.cn
+      2 gmail.com
+
+Top 15 contributors (Based on Email Body)
+
+     29  Colton Lewis <coltonlewis@google.com>
+      4  Marc Zyngier <maz@kernel.org>
+      3  Zenghui Yu <yuzenghui@huawei.com>
+      3  Jia He <justin.he@arm.com>
+      2  Yuyi Hu <guyues111@gmail.com>
+      2  Minhang Zhang <zhangminhang@kylinos.cn>
+      1  Yuyi Hu via B4 Relay <devnull+guyues111.gmail.com@kernel.org>
+      1  Minhang Zhang via B4 Relay <devnull+sesame_h.qq.com@kernel.org>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: arm64: Give the host timer interrupts a separate lockdep class
+[PATCH v2 1/2] KVM: arm64: Give the host timer interrupts a separate lockdep class
+Author: Jia He <justin.he@arm.com>
+
+For a GICv5 guest, kvm_timer_vcpu_put() takes the host timer IRQ's
+descriptor lock under the runqueue lock. The descriptor shares a lockdep
+class with device IRQs. An affinity change on a bnxt IRQ can queue
+notifier work under its descriptor lock, closing this cycle in lockdep:
+
+  rq->__lock -> desc->lock -> pool->lock -> p->pi_lock -> rq->__lock
+
+The timer PPIs have fixed affinity and no IRQ thread to wake. Give them
+their own lockdep class in kvm_irq_init().
+
+Fixes: 9491c63b6cd7 ("KVM: arm64: gic-v5: Enlighten arch timer for GICv5")
+Signed-off-by: Jia He <justin.he@arm.com>
+---
+ arch/arm64/kvm/arch_timer.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: gic-v5: Fix irq_desc locks taken under the runqueue lock
+[PATCH v2 0/2] KVM: arm64: gic-v5: Fix irq_desc locks taken under the runqueue lock
+Author: Jia He <justin.he@arm.com>
+
+On GICv5, lockdep reports a false dependency between the host timer
+IRQs and the runqueue lock. A separate issue can deadlock the host
+when a vCPU migrates during WFI and its doorbell IRQ is threaded.
+The timer fix applies from v7.1 and the doorbell fix from v7.4.
+
+Tested on v7.4-rc5 with PROVE_LOCKING on the Arm GICv5 FVP (Base RevC
+AEMvA 11.31.28, 8 CPUs, VHE). The vgic_v5 selftest and WFI migration
+test passed on non-RT and PREEMPT_RT. The non-RT run used an affinity
+notifier on the UART IRQ. The RT run also needed IRQF_NO_THREAD on
+GICv5 IPIs.
+
+Changes since v1:
+- Move the timer lock class keys into kvm_irq_init().
+- Skip the vPE load during WFI so sched-out leaves the doorbell alone
+  (Sashiko).
+- Rebase onto v7.4-rc6.
+
+v1: https://lore.kernel.org/all/20261116071304.2037895-1-justin.he@arm.com/
+
+Jia He (2):
+  KVM: arm64: Give the host timer interrupts a separate lockdep class
+  KVM: arm64: gic-v5: Don't make the vPE resident while in WFI
+
+ arch/arm64/kvm/arch_timer.c   | 6 ++++++
+ arch/arm64/kvm/vgic/vgic-v5.c | 9 ++-------
+ 2 files changed, 8 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  ARM64 PMU Partitioning
+[PATCH v11 00/31] ARM64 PMU Partitioning
+Author: Colton Lewis <coltonlewis@google.com>
+
+This series creates a new PMU scheme on ARM, a partitioned PMU that
+allows reserving a subset of counters for more direct guest access,
+significantly reducing overhead. More details, including performance
+benchmarks, can be read in the v1 cover letter linked below.
+
+PMU partitioning is controlled via the KVM API using
+`KVM_ARM_VCPU_PMU_V3_ENABLE_PARTITION` and
+`KVM_ARM_VCPU_PMU_V3_SET_NR_COUNTERS` vCPU device attributes. When
+partitioning is enabled for a VM, userspace must explicitly configure a
+guest event counter count strictly less than the maximum general-purpose
+counters implemented by the PMU (leaving at least one general-purpose
+counter for the host) prior to calling `KVM_ARM_VCPU_PMU_V3_INIT`. The
+number of general-purpose counters implemented by each host PMU is
+exposed in sysfs at
+`/sys/bus/event_source/devices/<pmu>/caps/num_counters`. A QEMU patch
+demonstrating how to use the uAPI was sent separately alongside v10 [3].
+
+An overview of what this series accomplishes was presented at KVM
+Forum 2025. Slides [1] and video [2] are linked below.
+
+I recognize it may be a while before maintainers have time for this, so
+no rush and thanks for all your hard work.
+
+v11:
+
+* Rebase on top of v7.4-rc5 (0810bd27d7bbc).
+
+* Drop atomic __vcpu_rmw_sys_reg() (v10 13/33) and accumulate guest
+  overflow flags from IRQ/pseudo-NMI context in an atomic64_t on
+  struct kvm_pmu, draining them into PMOVSSET_EL0 outside interrupt
+  context (Oliver Upton).
+
+* Drop the local mdcr variable refactor in kvm_arm_setup_mdcr_el2()
+  (v10 15/33), as local_daif_save() already serializes updates to
+  vcpu->arch.mdcr_el2 (Oliver Upton).
+
+* Clean up kvm_arm_setup_mdcr_el2() and kvm_nested_setup_mdcr_el2():
+  replace the guest counter bound branch with KVM_BUG_ON(), publish
+  per-CPU host PMU enablement state from armv8pmu_start()/stop() into
+  KVM instead of decoding hardware MDCR_EL2/PMCR_EL0, cache HAS_PMUV3P5
+  in kvm_init_host_debug_data() to avoid per-load read_pmuver() traps
+  under nested virt, and add comments explaining nested HPMN and
+  hyp-context PMUSERENR_EL0 trapping (Oliver Upton).
+
+* Clean up kvm_pmu_apply_single_event_filter(): turn the out-of-range
+  counter check into KVM_BUG_ON(), expose and reuse
+  kvm_pmc_counts_at_el{0,1,2}() (including MDCR_EL2_HCCD on the cycle
+  counter), and drop unlikely() on is_hyp_ctxt() (Oliver Upton).
+
+* Drop redundant hdfg{r,w}tr_masks.res0 and hdfg{r,w}tr2_masks.res1
+  masking in arch/arm64/kvm/config.c (Oliver Upton).
+
+* Replace vEL1/vEL0 with EL1/EL0 in commit messages (Oliver Upton).
+
+* Collect Tested-by from James Clark across the series.
+
+Tool-assisted development note (generated-content.rst):
+The v11 review revisions and cover letter text were drafted and verified
+with AI coding assistance (Gemini) and pre-reviewed with Sashiko AI
+Review. All patches were built (arm64, CONFIG_ARM_PMU=n, 32-bit arm) and
+tested across 3-level nested runs on bare-metal Neoverse V2 and
+AmpereOne hosts.
+
+v10:
+https://lore.kernel.org/kvmarm/20261119185215.632334-1-coltonlewis@google.com/
+
+v9:
+https://lore.kernel.org/kvmarm/20260924172928.2110956-1-coltonlewis@google.com/
+
+v8:
+https://lore.kernel.org/kvmarm/20260612192909.1153907-1-coltonlewis@google.com/
+
+v7:
+https://lore.kernel.org/kvmarm/20260504211813.1804997-1-coltonlewis@google.com/
+
+v6:
+https://lore.kernel.org/kvmarm/20260209221414.2169465-1-coltonlewis@google.com/
+
+v5:
+https://lore.kernel.org/kvmarm/20251209205121.1871534-1-coltonlewis@google.com/
+
+v4:
+https://lore.kernel.org/kvmarm/20250714225917.1396543-1-coltonlewis@google.com/
+
+v3:
+https://lore.kernel.org/kvm/20250626200459.1153955-1-coltonlewis@google.com/
+
+v2:
+https://lore.kernel.org/kvm/20250620221326.1261128-1-coltonlewis@google.com/
+
+v1:
+https://lore.kernel.org/kvm/20250602192702.2125115-1-coltonlewis@google.com/
+
+[1] https://gitlab.com/qemu-project/kvm-forum/-/raw/main/_attachments/2025/Optimizing__itvHkhc.pdf
+[2] https://www.youtube.com/watch?v=YRzZ8jMIA6M&list=PLW3ep1uCIRfxwmllXTOA2txfDWN6vUOHp&index=9
+[3] https://lore.kernel.org/kvmarm/20261119185251.638036-1-coltonlewis@google.com/
+
+Colton Lewis (30):
+  arm64: cpufeature: Add cpucap for HPMN0
+  KVM: arm64: Reorganize PMU functions
+  KVM: arm64: Use nr_pmu_counters in kvm_pmu_implemented_counter_mask()
+  KVM: arm64: Ignore HPMN for userspace PMU register access
+  perf: arm_pmuv3: Generalize counter bitmasks
+  perf: arm_pmuv3: Move counter allocation mask to per-CPU struct
+    pmu_hw_events
+  perf: arm_pmuv3: Check cntr_mask before using pmccntr
+  perf: arm_pmuv3: Allocate counter indices from high to low
+  perf: arm_pmuv3: Expose number of general-purpose counters in sysfs
+  KVM: arm64: Add initial scaffolding for Partitioned PMU
+  KVM: arm64: Set up FGT for Partitioned PMU
+  KVM: arm64: Add Partitioned PMU register trap handlers
+  KVM: arm64: Set up MDCR_EL2 to handle a Partitioned PMU
+  KVM: arm64: Context swap Partitioned PMU guest registers
+  KVM: arm64: Enforce PMU event filter at vcpu_load()
+  perf: Add perf_pmu_resched_update()
+  perf/core: Prioritize kernel-owned pinned events when scheduling
+    groups
+  KVM: arm64: Allow kvm_vcpu_pmu_resync_el0() to resync filters in
+    process context
+  KVM: arm64: Apply dynamic guest counter reservations
+  KVM: arm64: Implement lazy PMU context swaps
+  perf: arm_pmuv3: Handle IRQs for Partitioned PMU guest counters
+  KVM: arm64: Detect overflows for the Partitioned PMU
+  KVM: arm64: Multiplex PMCR_EL0.E and MDCR_EL2.HPME for sub-partitioned
+    L1
+  KVM: arm64: Emulate mismatched LP and HLP overflow widths for
+    sub-partitioned L1
+  KVM: arm64: Emulate trapped PMSWINC_EL0 writes for Partitioned PMU
+  KVM: arm64: Forward FGT traps for PMXEVTYPER_EL0 and PMXEVCNTR_EL0
+  KVM: arm64: Support zero event counters on Partitioned PMU without
+    HPMN0
+  KVM: arm64: Add vCPU device attr to partition the PMU
+  KVM: selftests: Add find_bit to KVM library
+  KVM: arm64: selftests: Add test case for Partitioned PMU
+
+Marc Zyngier (1):
+  KVM: arm64: Reorganize PMU includes
+
+ Documentation/virt/kvm/devices/vcpu.rst       |   57 +-
+ arch/arm/include/asm/arm_pmuv3.h              |   13 +
+ arch/arm64/include/asm/arm_pmuv3.h            |    7 +-
+ arch/arm64/include/asm/kvm_host.h             |   20 +-
+ arch/arm64/include/asm/kvm_types.h            |    6 +-
+ arch/arm64/include/uapi/asm/kvm.h             |    2 +
+ arch/arm64/kernel/cpufeature.c                |   11 +-
+ arch/arm64/kvm/Makefile                       |    2 +-
+ arch/arm64/kvm/arm.c                          |    4 +-
+ arch/arm64/kvm/config.c                       |   76 +-
+ arch/arm64/kvm/debug.c                        |   62 +-
+ arch/arm64/kvm/emulate-nested.c               |   25 +-
+ arch/arm64/kvm/nested.c                       |   57 +-
+ arch/arm64/kvm/pmu-direct.c                   | 1296 +++++++++++++++++
+ arch/arm64/kvm/pmu-emul.c                     |  827 +----------
+ arch/arm64/kvm/pmu.c                          |  883 ++++++++++-
+ arch/arm64/kvm/sys_regs.c                     |  202 ++-
+ arch/arm64/tools/cpucaps                      |    1 +
+ arch/arm64/tools/sysreg                       |    6 +-
+ drivers/perf/arm_pmu.c                        |   18 +-
+ drivers/perf/arm_pmuv3.c                      |  123 +-
+ include/kvm/arm_pmu.h                         |  131 ++
+ include/linux/perf/arm_pmu.h                  |    2 +
+ include/linux/perf/arm_pmuv3.h                |   14 +-
+ include/linux/perf_event.h                    |    3 +
+ kernel/events/core.c                          |   79 +-
+ tools/include/perf/arm_pmuv3.h                |   12 +-
+ tools/testing/selftests/kvm/Makefile.kvm      |    1 +
+ .../selftests/kvm/arm64/vpmu_counter_access.c |  217 ++-
+ tools/testing/selftests/kvm/lib/find_bit.c    |    2 +
+ 30 files changed, 3165 insertions(+), 994 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: selftests: Don't test invalid values for NV's view of ID_AA64DFR0_EL1.DoubleLock
+[PATCH] KVM: arm64: selftests: Don't test invalid values for NV's view of ID_AA64DFR0_EL1.DoubleLock
+Author: Marc Zyngier <maz@kernel.org>
+
+Since 49da9872a6a6f ("KVM: arm64: nv: Don't erroneously claim
+FEAT_DoubleLock for NV VMs"), we accept userspace claiming that
+FEAT_DoubleLock is implemented even if we don't support it with NV
+(and blindly ignore the invalid value write).
+
+As a result, set_id_regs fails at the very first hurdle, once more
+proving that *nobody* runs these tests for real.
+
+Nonetheless, and in anticipation of even more brokenness, let's
+create differenciated check-lists for EL1 and EL2, and exclude
+ID_AA64DFR0_EL1.DoubleLock from the EL2 list.
+
+Similarly, ID_DFR0_EL1 is dropped from the EL2 testing, as we are
+not in the parallel universe where AArch32 and NV actually coexist.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ .../testing/selftests/kvm/arm64/set_id_regs.c | 49 ++++++++++++++++---
+ 1 file changed, 43 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Revert "KVM: arm64: Load the vcpu in KVM_SET_VCPU_EVENTS"
+[PATCH] KVM: arm64: Revert "KVM: arm64: Load the vcpu in KVM_SET_VCPU_EVENTS"
+Author: Marc Zyngier <maz@kernel.org>
+
+This reverts commit 5651590be08a6dc7e36cbef415c8f23af1cda4d9.
+
+Directly loading the vcpu on event injection opens a can of worm:
+Nothing says that the vcpu is in a state where an exception can be
+reliably injected, as it may not have been initialised yet, and
+the state is essentially unknown.
+
+The correct way to handle that is to ensure that the VM has gone
+through an init phase beforehand, which is being handled by
+separate changes (as per the link below).
+
+Fixes: 5651590be08a6 ("KVM: arm64: Load the vcpu in KVM_SET_VCPU_EVENTS")
+Link: https://lore.kernel.org/r/20261207142851.3709151-2-justin.he@arm.com
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+Cc: Dan Carpenter <dan@pereq.eu>
+Cc: stable@vger.kernel.org
+---
+ arch/arm64/kvm/arm.c | 8 ++------
+ 1 file changed, 2 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: PMU: Never use a zero sample period for
+[PATCH 1/2] KVM: arm64: PMU: Never use a zero sample period for
+Author: Yuyi Hu via B4 Relay <devnull+guyues111.gmail.com@kernel.org>
+
+
+compute_period() returns the number of events left until the guest
+counter overflows. When the low 32 bits of a counter with 32bit
+overflow are 0, for example when the guest starts the counter at 0,
+that is the full 32bit range, but the masked negation gives 0.
+
+A sample period of 0 makes the perf event a counting event:
+is_sampling_event() is false, so __perf_event_overflow() returns
+before calling the overflow handler. The guest never sees the counter
+overflow: PMOVSSET_EL0 is not set, no interrupt is raised and a
+chained counter is not incremented.
+
+Use a period of 2^32 instead. perf splits a period larger than the
+hardware counter into several hardware overflows and only calls the
+overflow handler once the whole period has elapsed.
+
+64bit overflow has the same problem, but its full range does not fit
+in the period, and it takes 2^64 events to get there.
+
+Fixes: b02386eb7dac ("arm64: KVM: Add PMU overflow interrupt routing")
+Signed-off-by: Yuyi Hu <guyues111@gmail.com>
+---
+ arch/arm64/kvm/pmu-emul.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: PMU: Fix the sample period for guest
+[PATCH 0/2] KVM: arm64: PMU: Fix the sample period for guest
+Author: Yuyi Hu via B4 Relay <devnull+guyues111.gmail.com@kernel.org>
+
+KVM backs each guest PMU counter with a host perf event whose sample
+period is the number of events left until the guest counter overflows.
+That period is wrong in two cases:
+
+- For a counter with 32bit overflow whose low 32 bits are 0,
+  compute_period() returns 0. A perf event with a zero sample period
+  is a counting event, and perf never calls KVM's overflow handler for
+  it, so the guest never sees the overflow.
+
+- On overflow, kvm_pmu_perf_overflow() computes the next period from
+  the perf event count alone, without the value the counter had when
+  the event was created. Unless the counter started at 0, the next
+  overflow is reported before the counter wraps.
+
+Patch 1 makes compute_period() return 2^32 instead of 0, and patch 2
+adds the saved counter value. Patch 1 comes first: with patch 2 alone,
+an overflow handled exactly on the wrap would see a counter whose low
+32 bits are 0 and get a zero period.
+
+Testing
+-------
+
+Tested on an arm64 server with PMUv3p5, so the guest counters are
+64bit, and with the PMU interrupt delivered as an NMI. The guest counts
+CPU cycles on event counter 0 with PMCR_EL0.LP == 0, chains counter 1
+to it, and polls PMOVSSET_EL0 with interrupts off:
+
+  case                     v7.4-rc3                  v7.4-rc3 + series
+  start at 0x80000000,     2nd overflow reported     both on wrap (5/5)
+  take two overflows       at ~0x80000000, before
+                           the wrap (6/6)
+  start at 0               overflow never            on wrap (5/5)
+                           reported (6/6)
+
+vpmu_counter_access passes on both kernels.
+
+Tracing kvm_pmu_perf_overflow() and armpmu_event_set_period() on
+v7.4-rc3 shows the cause. For the counter started at 0x80000000, the
+first overflow arrives with an event count of 0x80000053 and resets
+sample_period to 0x7fffffad (-count) instead of 0xffffffad. For the
+counter started at 0, the event is created with a sample period of 0,
+arm_pmu programs it as a counting event, and kvm_pmu_perf_overflow() is
+never called while the count goes past 2^32.
+
+The guest test is not part of this series: it needs about 2^32 guest
+cycles per case and relies on polling. Fuad's pending overflow test in
+vpmu_counter_access [1] rewrites the counter before each overflow, so
+it does not cover this case. I can extend that test once it lands, or
+post the standalone one if preferred.
+
+An LLM coding assistant was used during the investigation and to help
+draft the patches, reproducer and commit messages. I reviewed
+and revised all of it, and ran the tests above on real hardware.
+
+[1] https://lore.kernel.org/r/20261204104911.2797512-1-fuad.tabba@linux.dev
+
+---
+Yuyi Hu (2):
+      KVM: arm64: PMU: Never use a zero sample period for 32bit overflow
+      KVM: arm64: PMU: Include the saved counter value in the overflow period
+
+ arch/arm64/kvm/pmu-emul.c | 29 ++++++++++++++++++++++-------
+ 1 file changed, 22 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Require RAS support and fix guest
+[PATCH v4 0/3] KVM: arm64: Require RAS support and fix guest
+Author: Minhang Zhang via B4 Relay <devnull+sesame_h.qq.com@kernel.org>
+
+This revision retains Marc Zyngier's Kconfig replacement for the two
+RAS patches from v3, and adds a separate guest-only VDISR_EL2 discard
+fix. Marc's authorship and original commit message are preserved in
+patch 1.
+
+Patch 2 discards deferred error state when FEAT_RAS is hidden from the
+VM: it skips saving VDISR_EL2 on exit and explicitly writes zero on the
+next entry. The condition is limited to guest contexts because nVHE
+uses the same helpers for the host. The userspace register interface
+and vSError injection are unchanged.
+
+Patch 3 is the existing MTE_frac fix, unchanged, with Fuad Tabba's
+Reviewed-by retained. The three patches address separate changes.
+
+Changes in v4:
+- Drop the v3 RAS trapping and host_has_ras() snapshot implementation.
+- Carry Marc's Kconfig fix requiring ARM64_RAS_EXTN for KVM.
+- Add a separate guest-only VDISR_EL2 discard fix; retain host handling.
+- Keep the MTE_frac fix unchanged, as patch 3.
+- v3: https://lore.kernel.org/r/20261209-kvmarm-resend-v2-20261208-v3-0-ff55f7fc1709@qq.com
+
+Validation on Linux 7.4-rc5 (fe6ff8d5d675):
+- CONFIG_KVM=y forces CONFIG_ARM64_RAS_EXTN=y; with CONFIG_KVM=n,
+  CONFIG_ARM64_RAS_EXTN can remain disabled.
+- Built arch/arm64/kvm/ with CONFIG_ARM64_MTE=y and =n, including
+  the VHE system-register object and nVHE aggregate.
+- Native tests using the source-extracted VDISR functions passed 2048
+  configuration combinations and 12288 original/candidate comparisons,
+  including a simulated two-VM alternation. This is a fake-register
+  branch test, not a real KVM or hardware test.
+- No full-kernel link, guest runtime, pKVM runtime, hardware SError,
+  ONE_REG ioctl or migration testing was performed.
+
+The VDISR work followed the review request to discard state for
+guests that do not expose RAS while preserving host state; its branch
+tests used source extraction and simulated register accesses.
+AI assistance was used for analysis, implementation.
+
+---
+Marc Zyngier (1):
+      KVM: arm64: Mandate CONFIG_ARM64_RAS_EXTN for KVM support
+
+Minhang Zhang (2):
+      KVM: arm64: Discard guest deferred errors when RAS is hidden
+      KVM: arm64: Only clamp MTE_frac when the VM has MTE
+
+ arch/arm64/kvm/Kconfig                     | 1 +
+ arch/arm64/kvm/hyp/include/hyp/sysreg-sr.h | 8 +++++++-
+ arch/arm64/kvm/sys_regs.c                  | 3 ++-
+ 3 files changed, 10 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Mandate CONFIG_ARM64_RAS_EXTN for KVM
+[PATCH v4 1/3] KVM: arm64: Mandate CONFIG_ARM64_RAS_EXTN for KVM
+Author: Minhang Zhang via B4 Relay <devnull+sesame_h.qq.com@kernel.org>
+
+
+When running on HW that supports FEAT_RAS without in-kernel support for
+it, we end-up in the weird situation where some registers need to be
+trapped because the guest cannot be shown any of the FEAT_RAS registers,
+but the kernel doesn't know how to do that since CONFIG_ARM64_RAS_EXTN
+is not selected. Bad emulation and side channels follow.
+
+Rather than going after each and every register and complicate the code
+to deal with this nonsense, mandate CONFIG_ARM64_RAS_EXTN when KVM is
+enabled. Snowflakes that can't stomach the added kernel code can disable
+KVM altogether, and I get some peace of mind.
+
+Reported-by: Minhang Zhang <zhangminhang@kylinos.cn>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+Signed-off-by: Minhang Zhang <zhangminhang@kylinos.cn>
+Cc: stable@vger.kernel.org
+---
+ arch/arm64/kvm/Kconfig | 1 +
+ 1 file changed, 1 insertion(+)
+
+----------------------------------------------------------------------
+
+New:  irqchip/gic-v5: Replace the dead linear IST ID cap with a build-time check
+[PATCH v4 0/2] irqchip/gic-v5: Replace the dead linear IST ID cap with a build-time check
+Author: Zenghui Yu <yuzenghui@huawei.com>
+
+The linear IST size cap in gicv5_irs_init_ist_linear() is dead code: the
+table is at most 256KB, well below KMALLOC_MAX_SIZE. Remove the cap and
+enforce the maximum possible size at build time instead. Patch #1 moves the
+ISTE/IST size helpers to the shared header so the driver can use them.
+
+* From v3 [1]:
+  - fix a comment typo
+  - make the comment generic
+  - (hopefully) this is the final version
+
+[1] https://lore.kernel.org/20261208130904.643-1-yuzenghui@huawei.com
+
+Zenghui Yu (2):
+  irqchip/gic-v5: Move the ISTE/IST size helpers to the shared header
+  irqchip/gic-v5: Replace the dead linear IST ID cap with a build-time
+    check
+
+ arch/arm64/kvm/vgic/vgic-v5-tables.c |  4 ---
+ drivers/irqchip/irq-gic-v5-irs.c     | 39 +++++++++++++---------------
+ include/linux/irqchip/arm-gic-v5.h   |  5 ++++
+ 3 files changed, 23 insertions(+), 25 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  irqchip/gic-v5: Move the ISTE/IST size helpers to the shared header
+[PATCH v4 1/2] irqchip/gic-v5: Move the ISTE/IST size helpers to the shared header
+Author: Zenghui Yu <yuzenghui@huawei.com>
+
+Move GICV5_ISTE_SIZE() and GICV5_LINEAR_IST_SIZE() from KVM to arm-gic-v5.h
+so that they can be shared by both the host and KVM code.
+
+Signed-off-by: Zenghui Yu <yuzenghui@huawei.com>
+---
+ arch/arm64/kvm/vgic/vgic-v5-tables.c | 4 ----
+ include/linux/irqchip/arm-gic-v5.h   | 4 ++++
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
