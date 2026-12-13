@@ -1,0 +1,823 @@
+
+On /root/mail/repo:
+From 8e61654537 to 62ae0923c8
+KVM mailing list update from 8e61654537 to 62ae0923c8
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     24 amazon.com
+     10 gmail.com
+      7 linux.intel.com
+      2 kernel.org
+      1 yandex.ru
+
+Top 15 contributors (Based on Email Body)
+
+     24  Alexander Graf <graf@amazon.com>
+      7  Lu Baolu <baolu.lu@linux.intel.com>
+      5  Zihui Guo <youzih27@gmail.com>
+      3  Mahmoud Abumandour <ma.mandourr@gmail.com>
+      2  Jonathan Bastari Thamrin <thamrinjonathan@gmail.com>
+      1  Slava Birin <slavabirin1@yandex.ru>
+      1  Jonathan Bastari Thamrin via B4 Relay <devnull+thamrinjonathan.gmail.com@kernel.org>
+      1  Hamza Mahfooz <hamza@kernel.org>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  vsock: account queued skbs to a memory cgroup
+[PATCH net v2 0/2] vsock: account queued skbs to a memory cgroup
+Author: Jonathan Bastari Thamrin via B4 Relay <devnull+thamrinjonathan.gmail.com@kernel.org>
+
+vsock skbs built by the virtio transports and by vhost are allocated
+with GFP_KERNEL, so data queued on a socket whose reader isn't reading
+is not accounted to any memory cgroup. A socket's buffer can be raised
+to 4 GiB - 1 without privilege, so a task can hold far more memory than
+its memory.max allows.
+
+Patch 1 accounts skbs built by virtio_transport_alloc_skb() to the
+sending task's memcg. Patch 2, following Bobby's review of v1, does the
+same for the skbs vhost_vsock_alloc_skb() builds for guest to host
+traffic, which charges them to the vhost device owner, normally the
+VMM. Both only charge skbs that carry payload, so control packets
+(credit update, shutdown, reset, response) never fail because a memcg
+is full. Charging the receiving socket's memcg instead would need
+sk_memcg support in vsock, so I left that as future work.
+
+This was found with the help of Claude Code while reviewing the vsock
+buffer size and credit handling, and confirmed with a reproducer on
+v6.12.121 (KASAN build). The code is unchanged in current net.
+
+Testing on net (7da4f133091d), KASAN build (v1 of patch 1 was also
+tested on v6.12.121):
+- patch 1: the loopback reproducer is stopped by the memcg OOM killer
+  at memory.max, and memory.current follows the queued data
+- patch 2: a test program that drives /dev/vhost-vsock as the guest
+  shows the same before the patch and is stopped by the memcg OOM
+  killer at memory.max after it
+- tools/testing/vsock/vsock_test over loopback on net with both
+  patches: 44/44 (test 33 only prints a G2H transport notice), no
+  KASAN or WARN
+- checkpatch.pl --strict is clean
+
+The reproducers are available. I'm sending them to the vsock
+maintainers privately.
+
+Not covered: rx buffers the virtio guest driver posts from its refill
+worker, where there is no task to charge. Also not covered:
+virtio_transport_collapse_rx_queue() copies queued data into new skbs
+allocated with GFP_KERNEL. The uncharged part is bounded by what stays
+charged in the queue, so it is an undercount rather than a way around
+the limit. I left it for a follow-up.
+
+An alternative fix would be to cap SO_VM_SOCKETS_BUFFER_SIZE and
+SO_VM_SOCKETS_BUFFER_MAX_SIZE for callers without CAP_NET_ADMIN. That
+could break users who raise vsock buffers for throughput, so I went
+with accounting, but I can switch if you prefer the cap.
+
+Signed-off-by: Jonathan Bastari Thamrin <thamrinjonathan@gmail.com>
+---
+Changes in v2:
+- Add patch 2, accounting vhost guest to host skbs (Bobby)
+- Only charge skbs that carry payload, so control packets can't fail
+  at the memcg limit (Sashiko)
+- Link to v1: https://lore.kernel.org/r/20261211-vsock-l2-v1-1-762f8b038216@gmail.com
+
+---
+Jonathan Bastari Thamrin (2):
+      vsock/virtio: account TX skbs to the sender’s memcg
+      vhost/vsock: account guest TX skbs to the device owner's memcg
+
+ drivers/vhost/vsock.c                   | 7 +++++--
+ net/vmw_vsock/virtio_transport_common.c | 6 +++++-
+ 2 files changed, 10 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86/xen: Use HRTIMER_MODE_ABS for Xen timer
+[PATCH] KVM: x86/xen: Use HRTIMER_MODE_ABS for Xen timer
+Author: Slava Birin via B4 Relay <devnull+slavabirin1.yandex.ru@kernel.org>
+
+
+xen_timer_callback() calls kvm_xen_set_evtchn_fast(), which acquires
+gpc->lock via read_lock_irqsave(). Under PREEMPT_RT, rwlock_t is a
+sleeping lock and cannot be acquired from hardirq context, triggering:
+
+  BUG: sleeping function called from invalid context at kernel/locking/spinlock_rt.c:248
+
+Use HRTIMER_MODE_ABS instead of HRTIMER_MODE_ABS_HARD so that the timer
+callback runs in softirq context on PREEMPT_RT (matching the Hyper-V
+stimer and PIT timers), while preserving hardirq execution on non-RT
+kernels.
+
+Reported-by: syzbot+e42793f1299e53beb2ee@syzkaller.appspotmail.com
+Closes: https://syzkaller.appspot.com/bug?extid=e42793f1299e53beb2ee
+Fixes: 77c9b9dea4fb ("KVM: x86/xen: Use fast path for Xen timer delivery")
+Signed-off-by: Slava Birin <slavabirin1@yandex.ru>
+---
+ arch/x86/kvm/xen.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: nVMX: Don't clobber VM-Entry instruction length when saving soft INTn
+[PATCH v4 1/2] KVM: nVMX: Don't clobber VM-Entry instruction length when saving soft INTn
+Author: Mahmoud Abumandour <ma.mandourr@gmail.com>
+
+When a nested VM-Exit occurs while L2 is vectoring a software interrupt,
+don't save its length in vmcs12's VM-Entry instruction length.
+prepare_vmcs12() already reports the length in the VM-Exit instruction
+length, where it also overwrites the length saved for a software
+exception, so drop that save too.
+
+Fixes: 5f3d5799974b ("KVM: nVMX: Rework event injection and recovery")
+Suggested-by: Jim Mattson <jmattson@google.com>
+Signed-off-by: Mahmoud Abumandour <ma.mandourr@gmail.com>
+---
+ arch/x86/kvm/vmx/nested.c | 12 ++++--------
+ 1 file changed, 4 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: nVMX: Don't clobber VM-Entry instruction length on soft INTn exits
+[PATCH v4 0/2] KVM: nVMX: Don't clobber VM-Entry instruction length on soft INTn exits
+Author: Mahmoud Abumandour <ma.mandourr@gmail.com>
+
+KVM writes the length of a soft INTn that L2 was vectoring at the time of a
+nested VM-Exit into vmcs12's VM-Entry instruction length instead of the VM-Exit
+instruction length.
+
+v4:
+ - Drop patch 1 and delete both instruction length stores in
+   vmcs12_save_pending_event() instead (Jim).
+ - Also test VM-Exits that KVM synthesizes, including Sashiko's v1
+   scenario (Jim).
+
+v3:
+ - Rebased onto kvm-x86/next.
+
+v2:
+ - New Patch 1
+ - Same Patch 2 from v1 (with commit message changes)
+ - Patch 3 now extends nested_exceptions_test instead of adding a new test
+   (suggested by Sashiko).
+
+Mahmoud Abumandour (2):
+  KVM: nVMX: Don't clobber VM-Entry instruction length when saving soft
+    INTn
+  KVM: selftests: Verify nested VM-Exits while vectoring INT3 and INTn
+
+ arch/x86/kvm/vmx/nested.c                     | 12 +--
+ .../kvm/x86/nested_exceptions_test.c          | 81 ++++++++++++++++++-
+ 2 files changed, 84 insertions(+), 9 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86: track all live TDP roots for Hyper-V remote TLB flushes
+[PATCH] KVM: x86: track all live TDP roots for Hyper-V remote TLB flushes
+Author: Hamza Mahfooz <hamza@kernel.org>
+
+When KVM runs on Hyper-V with HV_X64_NESTED_GUEST_MAPPING_FLUSH or
+HV_X64_NESTED_ENLIGHTENED_TLB, hv_track_root_tdp() records only the most
+recently loaded root per vCPU in vcpu->arch.hv_root_tdp. Once a vCPU
+retains cached roots across MMU switches, such as alternating between L1
+root_mmu and L2 shadow EPT02/NPT02 guest_mmu, rotating prev_roots[], or
+entering SMM, inactive roots can be reloaded via fast_pgd_switch()
+without a local TLB flush. Unmapping, migrating, or write-protecting a
+guest page updates SPTEs across all roots, but
+__hv_flush_remote_tlbs_range() flushes only active roots and returns
+success, suppressing the KVM_REQ_TLB_FLUSH fallback. In addition,
+hv_flush_remote_tlbs_range() passes L1 GFNs to
+HvCallFlushGuestPhysicalAddressList even for indirect EPT02/NPT02 roots
+indexed by L2 GPA.
+
+As a result, nested guests such as Windows with VBS/HVCI can observe
+stale guest-physical translations and crash.
+
+So, track all active and cached TDP roots in kvm->arch.hv_tdp_roots (via
+an intrusive hlist_node in struct kvm_mmu_page sharing a union with
+rcu_head), and flush every tracked root in
+__hv_flush_remote_tlbs_range(). Check hlist_unhashed_lockless() in
+hv_track_root_tdp() before taking hv_root_tdp_lock so reloads of an
+already-tracked root remain lockless. Untrack TDP MMU roots in
+kvm_tdp_mmu_put_root(), and untrack shadow TDP roots when their last
+vCPU reference drops in mmu_free_root_page() (or after the final remote
+flush in kvm_mmu_commit_zap_page() if already invalidated) so idle
+shadow pages do not accumulate. Skip dummy roots, track loaded special
+roots in kvm->arch.hv_special_roots until freed in kvm_mmu_free_roots(),
+and pass NULL instead of the L1-GFN range when flushing indirect roots.
+
+Cc: stable@vger.kernel.org
+Fixes: 877ad952be3d ("KVM: vmx: Add tlb_remote_flush callback support")
+Fixes: a5c214dad198 ("KVM/VMX: Change hv flush logic when ept tables are mismatched.")
+Fixes: 1f3a3e46cc49 ("KVM/VMX: Add hv tlb range flush support")
+Fixes: 1e0c7d40758b ("KVM: SVM: hyper-v: Remote TLB flush for SVM")
+Signed-off-by: Hamza Mahfooz <hamza@kernel.org>
+---
+ arch/x86/include/asm/kvm_host.h |  13 +--
+ arch/x86/kvm/kvm_onhyperv.c     | 138 ++++++++++++++++++++------------
+ arch/x86/kvm/kvm_onhyperv.h     |  14 ++++
+ arch/x86/kvm/mmu/mmu.c          |  12 ++-
+ arch/x86/kvm/mmu/mmu_internal.h |  19 ++++-
+ arch/x86/kvm/mmu/tdp_mmu.c      |   2 +
+ arch/x86/kvm/x86.c              |  11 +--
+ 7 files changed, 146 insertions(+), 63 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  MAINTAINERS: Take over the Nitro Enclaves driver
+[PATCH v3 01/23] MAINTAINERS: Take over the Nitro Enclaves driver
+Author: Alexander Graf <graf@amazon.com>
+
+Alexandru Ciobotaru has moved on from Nitro Enclaves, so the driver needs
+a new maintainer. I take it over.
+
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+ MAINTAINERS | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  nitro_enclaves: Fix enclave release, command retries and the CPU pool
+[PATCH v3 00/23] nitro_enclaves: Fix enclave release, command retries and the CPU pool
+Author: Alexander Graf <graf@amazon.com>
+
+While working with AI on the nitro_enclaves driver, it stumbled over a few
+issues in the code. None of them are out of the ordinary, but they all fix
+legit corner cases that are better to have fixed upstream.
+
+While at it, I also realized that the MAINTAINERS file is outdated.
+Alexandru Ciobotaru no longer works on Nitro Enclaves. I'm taking over
+the maintainer role instead.
+
+Alex
+
+Changes in v3:
+
+  - Rebase onto v7.4-rc6
+  - Wait idle, not uninterruptibly, where a release, a slot free or an
+    unbind waits behind another slot free (Sashiko)
+  - Charge the region tracking arrays to the caller's memory cgroup and
+    size them by the regions the slot can still take
+
+v2: https://lore.kernel.org/r/cover.1794820000.git.graf@amazon.com
+
+Changes in v2:
+
+  - Rebase onto v7.4-rc4+
+  - Move the MAINTAINERS update to the front
+  - New patch "nitro_enclaves: Request write access to enclave memory regions"
+    to require write permission when pinning an enclave's memory
+  - New patch "nitro_enclaves: Online and offline pool CPUs with no pool lock held"
+    so that no driver lock is held across CPU hotplug (Sashiko)
+  - New patch "nitro_enclaves: Free the CPU pool when driver registration fails"
+    so that a failed module init does not leave the pool CPUs offline (Sashiko)
+  - New patch "nitro_enclaves: Free the CPU pool that ne_exit() does not see"
+    for a module load that fails or an rmmod that races a ne_cpus write
+  - Add the Fixes: tag on the interrupt setup reorder (Sashiko)
+  - Clear a rejected boot-time ne_cpus value (Sashiko)
+  - Refuse a CPU list that does not fit the parameter buffer
+
+v1: https://lore.kernel.org/r/cover.1794300000.git.graf@amazon.com
+
+Alexander Graf (23):
+  MAINTAINERS: Take over the Nitro Enclaves driver
+  nitro_enclaves: Release the reference on a rejected region page
+  nitro_enclaves: Request write access to enclave memory regions
+  nitro_enclaves: Split freeing the slot from freeing the enclave
+  nitro_enclaves: Ignore the reply of a failed slot info command
+  nitro_enclaves: Retry a command the device asks us to retry
+  nitro_enclaves: Stop sending commands to a broken device
+  nitro_enclaves: Set up the device state before requesting its
+    interrupts
+  nitro_enclaves: Online and offline pool CPUs with no pool lock held
+  nitro_enclaves: Wait for file operations before unbinding the PCI
+    device
+  nitro_enclaves: Let the region tracking arrays fall back to vmalloc
+  nitro_enclaves: Do not return enclave threads to a replaced CPU pool
+  nitro_enclaves: Do not report a torn down CPU pool as set
+  nitro_enclaves: Keep the CPU pool when the new CPU list does not parse
+  nitro_enclaves: Put the CPU pool back when the new CPU list is refused
+  nitro_enclaves: Initialise the CPU pool mutex statically
+  nitro_enclaves: Free the CPU pool when driver registration fails
+  nitro_enclaves: Free the CPU pool that ne_exit() does not see
+  nitro_enclaves: Build the boot-time CPU pool once the CPUs are online
+  nitro_enclaves: Set up the CPU pool under the CPU hotplug read lock
+  nitro_enclaves: Let 32-bit processes use the ioctl interface
+  nitro_enclaves: Index CPU pool cores by sibling mask
+  nitro_enclaves: Time the wait for the device to turn off by the clock
+
+ MAINTAINERS                               |   2 +-
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 837 ++++++++++++++++------
+ drivers/virt/nitro_enclaves/ne_misc_dev.h |  24 +-
+ drivers/virt/nitro_enclaves/ne_pci_dev.c  | 240 ++++++-
+ drivers/virt/nitro_enclaves/ne_pci_dev.h  |  47 ++
+ 5 files changed, 885 insertions(+), 265 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86: Reject non-canonical values of IA32_U_CET and IA32_S_CET
+[PATCH v3 1/4] KVM: x86: Reject non-canonical values of IA32_U_CET and IA32_S_CET
+Author: Zihui Guo <youzih27@gmail.com>
+
+SDM Vol. 4, Table 2-2 says of the EB_LEG_BITMAP_BASE field (bits
+63:12) of IA32_U_CET, which IA32_S_CET shares: "On processors that
+support Intel 64 architecture this value cannot represent a
+non-canonical address."
+
+kvm_is_valid_u_s_cet() does not check this. With IBT enumerated to the
+guest, bits 63:10 are not reserved, so KVM_SET_MSRS accepts a
+non-canonical value such as 0x0000800000000000 for both MSRs.
+
+The nested consistency checks use the same helper for vmcs12's
+IA32_S_CET fields. SDM Vol. 3C 29.3.1.1 says: "If the 'load CET state'
+VM-entry control is 1, the IA32_S_CET field and the
+IA32_INTERRUPT_SSP_TABLE_ADDR field must contain canonical addresses."
+The guest's IA32_S_CET is not checked for this, so a non-canonical
+value passes nested_vmx_check_guest_state() and is left to the
+hardware VM-Enter of vmcs02.
+
+Check for a canonical value in kvm_is_valid_u_s_cet(). The check needs
+is_noncanonical_msr_address() from x86.h, which includes msrs.h, so
+move the helper out of line into msrs.c. The host's IA32_S_CET is
+already checked to be canonical when the host address-space size is 1
+and to have bits 63:32 clear otherwise, so the common check makes the
+host's separate canonical check redundant; drop it. No functional
+change for the host state.
+
+Suggested-by: Chao Gao <chao.gao@intel.com>
+Fixes: 8b59d0275c96 ("KVM: VMX: Emulate read and write to CET MSRs")
+Fixes: 62f7533a6b3a ("KVM: nVMX: Add consistency checks for CET states")
+Signed-off-by: Zihui Guo <youzih27@gmail.com>
+---
+ arch/x86/kvm/msrs.c       | 23 +++++++++++++++++++++++
+ arch/x86/kvm/msrs.h       | 19 +------------------
+ arch/x86/kvm/vmx/nested.c |  9 ++++-----
+ 3 files changed, 28 insertions(+), 23 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: nVMX: Add missing guest-state checks on nested VM-Enter
+[PATCH v3 0/4] KVM: nVMX: Add missing guest-state checks on nested VM-Enter
+Author: Zihui Guo <youzih27@gmail.com>
+
+Three guest-state checks from SDM Vol. 3C (rev. 093) 29.3.1 are missing
+from nested_vmx_check_guest_state().
+
+Patch 1 adds the canonical check of IA32_S_CET. As Chao suggested, v3
+does it in kvm_is_valid_u_s_cet(), so KVM_SET_MSRS now also rejects a
+non-canonical IA32_U_CET or IA32_S_CET, which the SDM (Vol. 4, Table
+2-2) says these MSRs cannot hold. For the nested check, the hardware
+still checks the value on VM-Enter of vmcs02, since KVM loads it
+unchanged, so this only moves the failure to the consistency checks.
+Patch 2 adds msrs_test cases for it.
+
+Patches 3 and 4 add the HLT checks: SS.DPL must be 0, and only some
+events may be injected. Here the hardware cannot help, because KVM
+emulates the HLT state of L2 and never loads vmcs12's activity state
+into vmcs02, so L1 currently gets a successful VM-Enter where the
+architecture requires a VM-Entry failure. The injected-event check is
+the TODO suggested in [1]. The v3 series [2] adds other activity-state
+checks to the same function, so these patches may need a trivial rebase
+on top of it. A 2019 patch [3] had similar HLT checks and was not
+merged.
+
+Changes in v3:
+- Rebase on kvm-x86/next (c1b9315f601c).
+- Patch 1: check for a canonical value in kvm_is_valid_u_s_cet(),
+  which also covers KVM_SET_MSRS, and move the helper out of line into
+  msrs.c, since the check needs x86.h (Chao).
+- Patch 2: new, msrs_test cases for non-canonical IA32_S_CET and
+  IA32_U_CET values (Chao).
+- Patch 4: fix the comment and the changelog: the saved activity state
+  is derived from vcpu->arch.mp_state (Sashiko).
+- Patch 3: unchanged.
+
+All four are compile-tested only (x86_64 defconfig with KVM_INTEL and
+KVM_AMD, W=1 on the changed files, no warnings, each patch built on its
+own; msrs_test builds). No machine with KVM access and CET was
+available, so none of them was run, and there are no kvm-unit-tests for
+these cases yet.
+
+v2: https://lore.kernel.org/all/20261207063522.3605425-1-youzih27@gmail.com/
+v1: https://lore.kernel.org/all/20261203053449.25917-1-youzih27@gmail.com/
+
+[1] https://lore.kernel.org/all/atqDVkHjdJ2iF9Uv@google.com/
+[2] https://lore.kernel.org/all/20261022215146.233479-1-amirmohammad.eftekhar@cispa.de/
+[3] https://lore.kernel.org/all/20190819214650.41991-3-nikita.leshchenko@oracle.com/
+
+Zihui Guo (4):
+  KVM: x86: Reject non-canonical values of IA32_U_CET and IA32_S_CET
+  KVM: selftests: Test non-canonical values of IA32_S_CET and IA32_U_CET
+  KVM: nVMX: Reject nested VM-Enter to HLT with a non-zero SS.DPL
+  KVM: nVMX: Check the event injected into the HLT state on nested
+    VM-Enter
+
+ arch/x86/kvm/msrs.c                         | 23 ++++++++++
+ arch/x86/kvm/msrs.h                         | 19 +-------
+ arch/x86/kvm/vmx/nested.c                   | 49 ++++++++++++++++++---
+ tools/testing/selftests/kvm/x86/msrs_test.c | 19 ++++++++
+ 4 files changed, 85 insertions(+), 25 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  iommu/vt-d: Add interface for tdx-host trusted DMA
+[PATCH v4 1/6] iommu/vt-d: Add interface for tdx-host trusted DMA
+Author: Lu Baolu <baolu.lu@linux.intel.com>
+
+An Intel IOMMU supporting trusted DMA (ECAP.TDXCS) provides a second set
+of DMA translation resources managed by the TDX module for devices
+assigned to TDs. The tdx-host driver puts the IOMMU into TDX mode via
+TDH.IOMMU.SETUP and exits it via TDH.IOMMU.CLEAR.
+
+Because the VT-d driver holds the IOMMU hardware information and owns the
+host hardware state that the second set of DMA translation resources
+depends on, add an interface for tdx-host to query these parameters,
+acquire that state before TDH.IOMMU.SETUP, and release it after
+TDH.IOMMU.CLEAR succeeds:
+
+- dmar_tdx_get_params() resolves the DMAR unit for a PCI device and
+  returns its register base address (used by the TDX module to identify
+  the IOMMU) and NUMA node (for TDX metadata allocation).
+
+- dmar_tdx_acquire() runs before TDH.IOMMU.SETUP. It checks required
+  preconditions, reserves the upper half of the domain ID space for
+  the TDX module, and marks the IOMMU acquired.
+
+- dmar_tdx_release() undoes dmar_tdx_acquire() if TDH.IOMMU.SETUP fails
+  or after TDH.IOMMU.CLEAR succeeds.
+
+Reject DMAR hotplug on units advertising ECAP.TDXCS, as no platform
+supports both features and this keeps cached DMAR pointers valid for
+the system lifetime. Export the new symbols only to the tdx-host module.
+
+Signed-off-by: Lu Baolu <baolu.lu@linux.intel.com>
+---
+ drivers/iommu/intel/iommu.h |   3 +
+ include/linux/dmar.h        |  19 +++++
+ drivers/iommu/intel/dmar.c  | 139 ++++++++++++++++++++++++++++++++++++
+ drivers/iommu/intel/iommu.c |   7 +-
+ 4 files changed, 165 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  coco/tdx-host: Introduce trusted DMA initialization support
+[PATCH v4 0/6] coco/tdx-host: Introduce trusted DMA initialization support
+Author: Lu Baolu <baolu.lu@linux.intel.com>
+
+Hi,
+
+This series lays the groundwork for TDX PCIe link encryption and
+trusted DMA. It adds the VT-d interfaces and TDX module interactions
+needed to bring an I/O stack into TDX mode, where the TDX module
+controls its protected configuration.
+
+The tdx-host driver coordinates the TDX module operations, while the
+VT-d driver manages the host IOMMU state. The setup path is designed
+to initialize an IOMMU on the first TSM device connect and keep it in
+TDX mode until TSM teardown.
+
+TDISP operations are not implemented yet, so TSM registration remains
+disabled and trusted DMA setup cannot be initiated through this series
+alone. The series is posted for feedback from TDX, TSM, and IOMMU
+stakeholders and is not yet intended for merging.
+
+This is part of the effort to implement TDX PCIe Link Encryption:
+
+[ ] Enable TDX module extensions, posted in [3]
+[X] Add TDX I/O stack initialization support (this series)
+[ ] Add SEAMCALL helpers for TDX PCIe Link Encryption
+[ ] Enable PCIe link encryption for trusted I/O, posted in [4]
+
+The series is based on v7.4-rc5 with the TDX module extensions v6
+series applied.
+
+The full stack is available at:
+
+  https://github.com/LuBaolu/intel-iommu/commits/iommu/tdxc/enablement-v4
+
+Background:
+===========
+
+TDX PCIe link encryption involves an I/O stack containing an IOMMU,
+associated root ports, and IDE key configuration resources. The host
+normally controls these components, but TDX cannot rely on the host
+to protect the configuration used for trusted I/O.
+
+Before TDX-managed link encryption can be established, the I/O stack
+must enter a state where the TDX module controls its protected
+configuration. This state is called TDX mode. The host retains control
+of the existing untrusted DMA path.
+
+TDX mode also prepares the IOMMU for trusted DMA. As described in the
+TDX Connect architecture specification [2], VT-d provides:
+
+  1) A trusted DMA translation root table
+     - A second root-table address register restricted to SEAM SAI.
+     - The TDX module programs it with the root of the trusted DMA
+       translation tables.
+
+  2) A trusted invalidation queue
+     - A second invalidation-queue address register and dedicated
+       head/tail registers, restricted to SEAM SAI.
+
+  3) IOTLB / DID isolation
+     - The TDX module owns the half of the domain ID space with the
+       MSB set. The host is confined to the lower half.
+
+The intended TSM connect path initializes the I/O stack on the first
+device connect behind an IOMMU. It then stays in TDX mode until TSM
+teardown, avoiding repeated setup and clear operations on reconnect.
+
+While an IOMMU is acquired for TDX, the VT-d driver confines host domain
+IDs to the lower half and blocks writes to its global command (GCMD)
+and enhanced command (ECMD) interfaces. TDX guest and device flows will
+be addressed in later series.
+
+Breakdown:
+==========
+
+- Patch 1: Adds the dmar_tdx_get_params(), dmar_tdx_acquire(), and
+  dmar_tdx_release() interfaces. They provide IOMMU parameters and
+  reserve the upper half of the domain ID space for TDX. TDXCS-capable
+  units are excluded from DMAR hotplug.
+
+- Patch 2: Blocks GCMD and ECMD writes while an IOMMU is acquired for
+  TDX. It rejects IOMMUs requiring write-buffer flushing, removes and
+  restores the IOMMU PMU across acquire/release, and refuses suspend
+  while an IOMMU is acquired.
+
+- Patch 3: Adds TDH.IOMMU.SETUP and TDH.IOMMU.CLEAR SEAMCALL wrappers
+  and the IOMMU_MT parameter-page structure.
+
+- Patch 4: Reads the IOMMU_MT_PAGES_COUNT global metadata field when
+  TDX Connect is advertised.
+
+- Patch 5: Adds a Link TSM skeleton to tdx-host and checks for TDX
+  Connect and Dynamic PAMT support. TSM registration remains disabled
+  until the TDISP operations are implemented.
+
+- Patch 6: Adds on-demand trusted DMA setup for each IOMMU on TSM
+  connect. It allocates the trusted invalidation-queue buffers and
+  metadata pages, acquires the IOMMU, and issues TDH.IOMMU.SETUP.
+  IOMMUs remain in TDX mode until TSM teardown. If TDH.IOMMU.CLEAR
+  fails, their pages remain allocated and the IOMMU stays acquired.
+
+Changes since v3:
+=================
+- Rebased on v7.4-rc5 and the TDX extensions v6 series.
+- Dropped Dynamic PAMT support for now, including the PAMT helper
+  export and IOMMU_MT page handling. TDX Connect remains disabled
+  when Dynamic PAMT is in use.
+- Dropped the tdx-host.c rename. The trusted DMA code now lives in
+  tdx-host.c.
+
+Patch 1:
+- Renamed the dmar_tdxc_* interfaces to dmar_tdx_*.
+- Cache the DMAR unit as an opaque pointer in dmar_tdx_params, and
+  pass those parameters to acquire and release without a pci_dev.
+- Reject TDXCS hot-add during validation and warn if such a unit
+  reaches hot-remove.
+- Use READ_ONCE()/WRITE_ONCE() for lockless max_domain_id accesses.
+
+Patch 2:
+- Unregister the IOMMU PMU on acquisition and restore it on release,
+  rather than rejecting ECMDs from active perf callbacks.
+- Replace the PM notifier with an iommu_suspend() check that returns
+  -EBUSY when an IOMMU is acquired. Merge the suspend patch here.
+
+Patch 3:
+- Rename the tdh_iommu_setup() parameter-page argument to iommu_mt
+  and update the output IOMMU ID only on success.
+- Shorten the retry comments and move the cache-coherency explanation
+  to the commit message.
+- Rework the IOMMU setup/clear commit message to explain TDX mode,
+  why the I/O stack must enter it for link encryption, and why setup
+  also initializes trusted DMA resources.
+
+Patch 4:
+- Clarify that the feature bit enumerates TDX Connect and that the
+  metadata describes the pages needed for each IOMMU.
+- Considered reorganizing the x86 patches to introduce metadata reads
+  and SEAMCALL wrappers alongside their callers, and split IOMMU
+  initialization into preparation, memory allocation, and TDX-mode
+  entry/exit. Retained the existing split for v4; the proposal will be
+  discussed separately.
+
+Patch 5:
+- Use explicit error handling in the TSM probe paths.
+- Make TSM registration failures non-fatal so TDX module update
+  support remains available.
+
+Patch 6:
+- Keep each IOMMU in TDX mode from its first device connect until TSM
+  teardown, instead of clearing it when the last device disconnects.
+  This removes the per-IOMMU user count and avoids reconnect failures
+  caused by reuse of upper-half domain IDs.
+- Drop the module pin and local stuck state after TDH.IOMMU.CLEAR
+  failure. VT-d keeps the IOMMU acquired and rejects later reuse.
+- Allocate the IQ buffers and metadata pages as one contiguous block.
+  Allocate the parameter page separately and free it after setup.
+- Drop CONFIG_TDX_CONNECT and make TDX_HOST_SERVICES depend on
+  INTEL_IOMMU.
+
+v3 and before:
+- https://lore.kernel.org/r/20261112043054.2664857-1-baolu.lu@linux.intel.com
+
+Known limitations
+=================
+
+- TDISP connect operations are not fully implemented yet. TSM registration is
+  currently disabled.
+
+- TDX TDISP is not supported when Dynamic PAMT is enabled.
+
+- DMAR hotplug of TDXCS-capable IOMMUs is not supported.
+
+- tdx-host now depends on CONFIG_PCI and CONFIG_INTEL_IOMMU. Disabling either
+  also disables its existing version reporting and runtime update services.
+
+- The VT-d syscore suspend guard does not cover hibernation-only
+  configurations (e.g., CONFIG_SUSPEND=n, CONFIG_HIBERNATION=y). Addressing
+  this in a separate thread is planned.
+
+- A failed TDH.SYS.DISABLE may leave an IOMMU in TDX mode, causing a kernel
+  panic during shutdown. Refining the IOMMU shutdown path in a separate
+  thread is planned.
+
+- Dropping VT-d PMU counters with inconsistent capabilities leaks their
+  capability arrays. A separate fix patch is planned.
+
+- VT-d PMU overflow status may remain pending after unregistration. A
+  separate patch clears this before the PMU is re-registered.
+
+- According to section 2.5 of the Intel TDX Connect Architecture Specification,
+  certain PCIe Root Port and Root Complex registers are also locked by
+  TDH.IOMMU.SETUP. Addressing this in a separate thread is planned.
+
+Testing:
+========
+
+Tested trusted DMA initialization through PCI/TSM with two additional
+test-only changes:
+
+- Applied Rick Edgecombe's Dynamic PAMT command-line parameter patch [6]
+  and disabled Dynamic PAMT.
+- Changed the final return in tdx_supports_tdisp() to true, allowing
+  TSM registration while retaining the TDX Connect and Dynamic PAMT
+  checks.
+
+The setup path was exercised with:
+
+  # echo tsm0 > /sys/bus/pci/devices/$DEVICE/tsm/connect
+
+Successful setup can be confirmed by a kernel message such as:
+
+  tdx-host: Trusted DMA initialized, regbase 0x9a3c0000
+
+The full stack for testing is available at:
+
+  https://github.com/LuBaolu/intel-iommu/commits/iommu/tdxc/enablement-v4-testing
+
+ABI History:
+============
+
+TDH.IOMMU.CLEAR previously required the host to provide, as input, the
+parameter page used for TDH.IOMMU.SETUP. The ABI has changed to take
+only the TDX IOMMU ID. This change is not yet reflected in the public
+ABI specification [1], so the two may differ.
+
+The TDX Connect ABI specification should include a dedicated section
+listing all IOMMU registers whose use must be coordinated between legacy,
+host-managed operation and trusted, TDX-module-managed operation. This
+would let host IOMMU drivers avoid accesses that interfere with the TDX
+module while an IOMMU is in Secure TDX Mode. GCMD and ECMD are confirmed
+to be in scope; additional registers may be identified as the
+specification is clarified.
+
+Reference:
+==========
+
+Implementation details follow the interfaces and behavior defined in the
+Intel TDX Connect ABI Specification [1] and the Intel TDX Connect
+Architecture Specification [2].
+
+A full preview of these dependencies and follow-up changes is available
+at [5].
+
+Link: https://cdrdv2.intel.com/v1/dl/getContent/858625 # [1]
+Link: https://www.intel.com/content/www/us/en/content-details/862706/intel-tdx-connect-architecture-specification.html # [2]
+Link: https://lore.kernel.org/all/20261202-tdx-module-ext-v6-0-f6d8510fe498@linux.intel.com/ # [3]
+Link: https://lore.kernel.org/all/20261116111037.3478844-1-chao.gao@intel.com # [4]
+Link: https://github.com/intel-staging/tdx/tree/tdisp_phase1 # [5]
+Link: https://lore.kernel.org/all/20261126005417.976523-1-rick.p.edgecombe@intel.com/ # [6]
+
+AI was used under supervision to review code, refine comments and commit
+messages and explore ways to improve readability. Any feedback is highly
+appreciated.
+
+Thanks,
+Baolu
+
+Lu Baolu (6):
+  iommu/vt-d: Add interface for tdx-host trusted DMA
+  iommu/vt-d: Block GCMD and ECMD writes while acquired for TDX mode
+  x86/virt/tdx: Add SEAMCALL wrappers for TDX I/O stack setup
+  x86/virt/tdx: Read global metadata for TDX Connect
+  coco/tdx-host: Add skeleton to support PCI link encryption
+  coco/tdx-host: Enable trusted DMA on IOMMUs on TSM connect
+
+ drivers/virt/coco/tdx-host/Kconfig          |   3 +
+ arch/x86/include/asm/tdx.h                  |  15 +
+ arch/x86/include/asm/tdx_global_metadata.h  |   5 +
+ arch/x86/virt/vmx/tdx/tdx.h                 |   2 +
+ drivers/iommu/intel/iommu.h                 |   6 +
+ include/linux/dmar.h                        |  19 ++
+ arch/x86/virt/vmx/tdx/tdx.c                 |  45 ++-
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c |  20 ++
+ drivers/iommu/intel/dmar.c                  | 168 +++++++++-
+ drivers/iommu/intel/iommu.c                 |  41 ++-
+ drivers/iommu/intel/irq_remapping.c         |  10 +
+ drivers/virt/coco/tdx-host/tdx-host.c       | 354 +++++++++++++++++++-
+ 12 files changed, 677 insertions(+), 11 deletions(-)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From 6b1f953c01 to 06a736fc75
+KVM mailing list update from 6b1f953c01 to 06a736fc75
+
+Top 15 contributor Email domains (Based on Email Body)
+
+      1 protonmail.com
+      1 google.com
+
+Top 15 contributors (Based on Email Body)
+
+      1  Nilay Vaish <nilayvaish@google.com>
+      1  Kaan ILGIN <kaanbusiness03@protonmail.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: arm64: Avoid page_mte_tagged() on hugetlb pages in MTE_COPY_TAGS
+[PATCH] KVM: arm64: Avoid page_mte_tagged() on hugetlb pages in MTE_COPY_TAGS
+Author: Nilay Vaish <nilayvaish@google.com>
+
+When KVM_ARM_MTE_COPY_TAGS reads tags from the guest,
+kvm_vm_ioctl_mte_copy_tags() first tests a hugetlb folio with
+folio_test_hugetlb_mte_tagged() and, if the folio is not tagged, falls
+through to page_mte_tagged(). That helper is not meant for hugetlb
+pages and warns on them when CONFIG_DEBUG_VM is enabled. The tags
+returned are still correct: the per-page flag is not set either, so
+zeros are copied out.
+
+Decide on folio_test_hugetlb_mte_tagged() alone for hugetlb folios, and
+use page_mte_tagged() only for other pages.
+
+Tested with QEMU (virt,mte=on,virtualization=on) by reading the tags of
+a memslot backed by an untagged 2 MiB hugetlb page: before the change
+the warning fires; after it there is none. The tags read from tagged
+and untagged hugetlb and base pages are the same before and after.
+
+Fixes: 25c17c4b55de ("hugetlb: arm64: add mte support")
+Reported-by: Catalin Marinas <catalin.marinas@arm.com>
+Closes: https://lore.kernel.org/r/axw2cp8WM4Pohou_@arm.com
+Signed-off-by: Nilay Vaish <nilayvaish@google.com>
+---
+
+Notes:
+    This patch was written with the help of an AI coding assistant (Gemini).
+
+ arch/arm64/kvm/guest.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Fix kernel-doc name for
+[PATCH] KVM: arm64: Fix kernel-doc name for
+Author: Kaan ILGIN via B4 Relay <devnull+kaanbusiness03.protonmail.com@kernel.org>
+
+
+The kernel-doc comment for kvm_pgtable_stage2_flush() mistakenly uses
+kvm_pgtable_stage2_flush_range(), causing a kernel-doc warning:
+
+  arch/arm64/include/asm/kvm_pgtable.h:816 expecting prototype for
+  kvm_pgtable_stage2_flush_range(). Prototype was for
+  kvm_pgtable_stage2_flush() instead
+
+Update the kernel-doc comment to match the function name.
+
+Fixes: 93c66b40d728 ("KVM: arm64: Add support for stage-2 cache flushing in generic page-table")
+Signed-off-by: Kaan ILGIN <kaanbusiness03@protonmail.com>
+---
+ arch/arm64/include/asm/kvm_pgtable.h | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
