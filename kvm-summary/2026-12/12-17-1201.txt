@@ -1,0 +1,2017 @@
+
+On /root/mail/repo:
+From cb6f74f9f9 to 79758476d5
+KVM mailing list update from cb6f74f9f9 to 79758476d5
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     41 amazon.com
+     27 nvidia.com
+     13 arm.com
+     10 google.com
+      6 redhat.com
+      6 gmail.com
+      4 pereq.eu
+      2 linux.ibm.com
+      1 linux.dev
+
+Top 15 contributors (Based on Email Body)
+
+     41  Alexander Graf <graf@amazon.com>
+     27  Zi Yan <ziy@nvidia.com>
+      9  Steven Price <steven.price@arm.com>
+      6  Paulneja <paulnejaoff@gmail.com>
+      6  Maxim Levitsky <mlevitsk@redhat.com>
+      6  Aaron Lewis <aaronlewis@google.com>
+      4  Suzuki K Poulose <suzuki.poulose@arm.com>
+      4  Dan Carpenter <dan@pereq.eu>
+      4  Andrei Vagin <avagin@google.com>
+      2  Konstantin Shkolnyy <kshk@linux.ibm.com>
+      1  Qiliang Yuan <qiliang.yuan@linux.dev>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: x86: nVMX: don't check PID.ON when processing nested posted interrupts
+[PATCH v6 1/5] KVM: x86: nVMX: don't check PID.ON when processing nested posted interrupts
+Author: Maxim Levitsky <mlevitsk@redhat.com>
+
+Despite the suggestion to test and set the PID.ON and avoid sending
+a posted interrupt if it is already set, there is no requirement
+for this bit to be set for posted interrupt processing to happen
+when the target CPU receives the posted notification vector.
+
+See section 30.6 POSTED-INTERRUPT PROCESSING:
+
+   "The processor clears the outstanding-notification bit in
+    the posted-interrupt descriptor. This is done atomically so as to leave
+    the remainder of the descriptor unmodified
+    (e.g., with a locked AND operation)."
+
+Apparently Windows' implementation of APICv does exactly this:
+it sets bits in PIR, without bothering to also set the PID.ON.
+
+Fixes: 705699a13994 ("KVM: nVMX: Enable nested posted interrupt processing")
+
+Signed-off-by: Maxim Levitsky <mlevitsk@redhat.com>
+---
+ arch/x86/kvm/vmx/nested.c | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: nVMX: fix nested APICv emulation for windows guests
+[PATCH v6 0/5] KVM: nVMX: fix nested APICv emulation for windows guests
+Author: Maxim Levitsky <mlevitsk@redhat.com>
+
+Fix two problems that were recently discovered that cause nested APICv=0D
+to malfunction on windows with hyperv enabled.=0D
+=0D
+The first problem is that unlike KVM, windows doesn't set PIR.ON when=0D
+sending posted interrupts. X86 spec actually allows this.=0D
+=0D
+The second problem is that unlilke KVM, which mostly ignores them,=0D
+windows depends on accurate delivery of the posted notification=0D
+interrupts, and currently it is possible for a posted notification=0D
+to get lost it it arrives at the same time as the nested VM exit.=0D
+=0D
+V2: to avoid spurious notification in L1, process the posted=0D
+notification in L2, just before VM exit.=0D
+=0D
+V3: rework the patch series following the pseudocode that Paolo suggested=0D
+(Thanks!!)=0D
+=0D
+V4: random fixes, including sashiko feedback.=0D
+V5: restore defered error handling on PID map failure.=0D
+V6: plug the corner case regarding the VM exit, right after setting nested =
+state.=0D
+=0D
+Best regards,=0D
+	Maxim Levitsky=0D
+=0D
+Maxim Levitsky (5):=0D
+  KVM: x86: nVMX: don't check PID.ON when processing nested posted=0D
+    interrupts=0D
+  KVM: x86: split vcpu->arch.hflags into nested_guest_state and smm_mode=0D
+  KVM: x86: convert nested_guest_state into an atomic variable=0D
+  KVM: x86: nVMX: move nested APICv state to nested_guest_state=0D
+  KVM: x86: nVMX: fix races in delivery of nested posted interrupts=0D
+=0D
+ arch/x86/include/asm/kvm_host.h | 21 ++++---=0D
+ arch/x86/kvm/regs.h             | 10 ++--=0D
+ arch/x86/kvm/smm.c              |  8 +--=0D
+ arch/x86/kvm/smm.h              |  2 +-=0D
+ arch/x86/kvm/vmx/nested.c       | 99 ++++++++++++++++++++++-----------=0D
+ arch/x86/kvm/vmx/vmx.c          | 61 ++++++++++----------=0D
+ arch/x86/kvm/vmx/vmx.h          |  2 -=0D
+ arch/x86/kvm/x86.c              | 13 +++--=0D
+ 8 files changed, 129 insertions(+), 87 deletions(-)=0D
+
+----------------------------------------------------------------------
+
+New:  LoongArch: KVM: Disable preemption while updating
+[PATCH 1/3] LoongArch: KVM: Disable preemption while updating
+Author: Andrei Vagin <avagin@google.com>
+
+kvm_update_stolen_time() runs from kvm_enter_guest_check() with
+preemption enabled while vcpu_load() has registered kvm_sched_out().
+If the vCPU thread is preempted during kvm_update_stolen_time(),
+kvm_sched_out() -> kvm_arch_vcpu_put() invokes
+kvm_vcpu_set_pv_preempted(), which also accesses vcpu->arch.st.cache.
+
+This creates two races on vcpu->arch.st.cache:
+
+1. Preemption inside kvm_gfn_to_hva_cache_init() can expose a partially
+   updated cache to kvm_vcpu_set_pv_preempted() (e.g. updated generation
+   with a stale memslot pointer on a memslot change, or updated gpa with
+   a stale memslot once kvm_gfn_to_hva_cache_init() updates *ghc via a
+   struct copy), causing a stale memslot dereference or an out-of-bounds
+   set_bit_le() in mark_page_dirty_in_slot().
+2. Preemption after kvm_gfn_to_hva_cache_init() succeeds and before
+   mark_page_dirty_in_slot() can let kvm_vcpu_set_pv_preempted() fail a
+   re-init and set ghc->gpa = INVALID_GPA, causing
+   kvm_update_stolen_time() to pass gpa_to_gfn(INVALID_GPA) to
+   mark_page_dirty_in_slot().
+
+Disable preemption around updating and snapshotting @ghc (hva and
+memslot), and pass the snapshotted memslot and local gpa to
+mark_page_dirty_in_slot(). The memslot remains protected for the entire
+function by the SRCU read lock held in kvm_enter_guest_check().
+
+Cc: Tianrui Zhao <zhaotianrui@loongson.cn>
+Cc: Bibo Mao <maobibo@loongson.cn>
+Cc: Huacai Chen <chenhuacai@kernel.org>
+Fixes: 9b486cdd032a ("LoongArch: KVM: Add paravirt preempt feature in hypervisor side")
+Signed-off-by: Andrei Vagin <avagin@google.com>
+---
+ arch/loongarch/kvm/vcpu.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: Preserve gfn_to_hva_cache on failed init
+[PATCH 0/3] KVM: Preserve gfn_to_hva_cache on failed init
+Author: Andrei Vagin <avagin@google.com>
+
+A failed kvm_gfn_to_hva_cache_init() currently leaves *ghc partially
+overwritten with the new generation, memslot, and error HVA while
+ghc->gpa and ghc->len still describe the previous range. Subsequent
+cached accesses then fail with -EFAULT until the memslot generation
+changes.
+
+This affects both callers that rely on ghc->gpa to decide whether to
+re-initialize the cache (such as nVMX's shadow_vmcs12_cache) and
+callers that leave their enable/MSR/address state unchanged on error
+and continue using the previously active cache (kvm_lapic_set_pv_eoi(),
+kvm_pv_enable_async_pf(), and kvm_lapic_set_vapic_addr()).
+
+Cc: Jim Mattson <jmattson@google.com>
+Cc: Paolo Bonzini <pbonzini@redhat.com>
+Cc: Sean Christopherson <seanjc@google.com>
+Cc: Yosry Ahmed <yosryahmed@google.com>
+
+Andrei Vagin (3):
+  LoongArch: KVM: Disable preemption while updating steal-time cache
+  KVM: Don't corrupt gfn_to_hva_cache if kvm_gfn_to_hva_cache_init()
+    fails
+  KVM: selftests: Add test for failed kvm_gfn_to_hva_cache_init()
+
+ arch/loongarch/kvm/vcpu.c                     |  14 +-
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ tools/testing/selftests/kvm/include/x86/vmx.h |   7 +
+ .../selftests/kvm/x86/gfn_to_hva_cache_test.c | 217 ++++++++++++++++++
+ virt/kvm/kvm_main.c                           |  10 +-
+ 5 files changed, 246 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vhost: properly report invalid HVA in dirty page logging
+[PATCH] vhost: properly report invalid HVA in dirty page logging
+Author: Konstantin Shkolnyy <kshk@linux.ibm.com>
+
+The inner loop intends to check if a HVA falls into known memory regions
+and return -EFAULT if the check fails. However, once one HVA has checked
+out successfully, failed checks on subsequent HVAs fail to return -EFAULT
+and instead silently ignore the HVA and proceed to the next one.
+
+Clear the "success" flag at the start of each iteration.
+
+Fixes: cc5e71075947 ("vhost: log dirty page correctly")
+Signed-off-by: Konstantin Shkolnyy <kshk@linux.ibm.com>
+---
+ drivers/vhost/vhost.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  vhost: fix potential used ring corruption during migration
+[PATCH] vhost: fix potential used ring corruption during migration
+Author: Konstantin Shkolnyy <kshk@linux.ibm.com>
+
+The loop in log_used() always does only 1 iteration because
+successful log_write_hva() overwrites the loop limit with 0.
+
+Introduce a dedicated variable to store the loop limit.
+
+Fixes: 816db7663565 ("vhost: correctly check the return value of translate_desc() in log_used()")
+Signed-off-by: Konstantin Shkolnyy <kshk@linux.ibm.com>
+---
+ drivers/vhost/vhost.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/type1: Skip reserved PFNs in vpfn_pages()
+[PATCH v2 1/5] vfio/type1: Skip reserved PFNs in vpfn_pages()
+Author: Aaron Lewis <aaronlewis@google.com>
+
+vpfn_pages() is used by vfio_pin_pages_remote() and
+vfio_unpin_pages_remote() to count how many pages in an IOVA range are
+already accounted in dma->locked_vm via external page pinning.
+
+However, while vfio_pin_page_external() and
+vfio_iommu_unmap_unpin_reaccount() skip invalid and reserved PFNs when
+accounting dma->locked_vm, vpfn_pages() counts every entry in
+dma->pfn_list indiscriminately. If a reserved PFN is externally pinned,
+vpfn_pages() reports it as accounted in dma->locked_vm even though it
+never was.
+
+As a result, vfio_unpin_pages_remote() inflates locked_vm when it
+unwinds a failed vfio_iommu_replay(). vfio_pin_pages_remote() would
+under-account for the same reason, but today it only consults
+vpfn_pages() for runs that start with a non-reserved PFN. A subsequent
+patch removes that restriction and relies on vpfn_pages() being exact.
+
+Check is_invalid_reserved_pfn() in vpfn_pages() so it only counts
+externally pinned PFNs that were actually accounted.
+
+Fixes: f6c84a52cc41 ("vfio/type1: optimize vfio_pin_pages_remote()")
+Fixes: d10872050ffe ("vfio/type1: batch vfio_find_vpfn() in function vfio_unpin_pages_remote()")
+Signed-off-by: Aaron Lewis <aaronlewis@google.com>
+Reviewed-by: Vipin Sharma <vipinsh@google.com>
+---
+ drivers/vfio/vfio_iommu_type1.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio/type1: Fix pin leaks for reserved GUP-pinned pages
+[PATCH v2 0/5] vfio/type1: Fix pin leaks for reserved GUP-pinned pages
+Author: Aaron Lewis <aaronlewis@google.com>
+
+vfio/type1 uses PageReserved(), via is_invalid_reserved_pfn(), to guess
+whether a pfn was GUP-pinned or came from a VM_PFNMAP mapping. Reserved
+pfns are assumed to be PFNMAP, so they are not accounted in locked_vm
+and are never unpinned.
+
+That guess is wrong for reserved pages that GUP does pin, such as
+device-dax. ZONE_DEVICE struct pages are marked PG_reserved when they
+are initialized, and device-dax, unlike fsdax, can be long-term pinned.
+When such memory is DMA mapped, or pinned through vfio_pin_pages(), the
+pins are never dropped.
+
+Commit f6c84a52cc41 ("vfio/type1: optimize vfio_pin_pages_remote()")
+assumed that long-term GUP never returns reserved pages, so patch 2 also
+drops the comment that says so.
+
+This series records how each pfn was obtained instead of inferring it:
+
+- Patch 1 makes vpfn_pages() count only the externally pinned pfns that
+  were actually accounted. It fixes a locked_vm imbalance on its own,
+  and patch 2 depends on it.
+- Patch 2 tracks GUP vs PFNMAP per vfio_dma for the DMA map/unmap path
+  and reconciles dma->locked_vm directly when pins are dropped.
+- Patch 3 tracks GUP vs PFNMAP per vfio_pfn for external page pinning.
+- Patch 4 replaces the per-vfio_dma flags with an interval tree
+  (pfnmap_ranges) to close the remaining mixed-mapping pin leak and
+  drop put_pfn().
+- Patch 5 adds a VFIO selftest (vfio_dma_mapping_devdax_test) covering
+  pure DevDax and mixed DevDax + /dev/mem mappings.
+
+A few things to call out:
+
+- Reserved GUP-pinned pages are now charged against RLIMIT_MEMLOCK like
+  any other long-term pinned page, so mappings that used to bypass the
+  limit can now fail with -ENOMEM.
+- Patch 4 is intentionally layered on top of patches 1-3 so we can
+  weigh the pros and cons of the three options for the legacy type1
+  driver:
+  - v1 patch 2 (booleans, no locked_vm reconciliation): smallest change,
+    keeps locked_vm faithful to still-pinned pages if a mixed PFNMAP +
+    DevDax mapping leaks pins, but introduces a new RLIMIT_MEMLOCK leak
+    regression relative to baseline.
+  - v2 patch 2 (booleans + locked_vm reconciliation): still minimal and
+    avoids any RLIMIT_MEMLOCK leak regression, but mixed mappings still
+    fall back to put_pfn() and leak DevDax pins while uncharging
+    locked_vm (leaving locked_vm out of sync with the actual pin count).
+  - Patch 4 (interval tree of PFNMAP IOVA page ranges): properly fixes
+    the mixed-mapping pin leak and drops put_pfn(), keeping both pins
+    and locked_vm accurate, at the cost of a larger change to type1 --
+    adding another RB tree to struct vfio_dma and a GFP_KERNEL_ACCOUNT
+    allocation on the PFNMAP map path (though adjacent runs coalesce
+    and pure GUP mappings leave the tree empty).
+  Alex, please let me know which direction you prefer -- if patch 4 is
+  the way to go, I can fold it into patch 2 in v3.
+- Patch 5 is included mainly as a proof-of-concept / reproducer for
+  both the locked_vm and mixed-mapping fixes since it relies on
+  host-specific DevDax and /dev/mem setup; happy to drop it or refine
+  it if you'd like to take it.
+
+Testing
+-------
+
+Tested on x86_64 with Intel IOMMU (both vfio_type1_iommu and
+vfio_type1v2_iommu), using a 2MiB-aligned DevDax device and a reserved
+/dev/mem region (memmap=4M$0x340000000).
+
+Columns:
+  VmLck (kB)          Per-process /proc/self/status VmLck
+                      (before->mapped->after).  Identical for Patches
+                      1-3 and Patches 1-4; returning to 0 confirms the
+                      v1 Patch 2 mixed-mapping locked_vm leak is fixed.
+  foll_pin (acq/rel)  /proc/vmstat nr_foll_pin_{acquired,released}
+                      deltas in 4KiB pages per map/unmap cycle (3 iters
+                      per test; Patches 1-3 stop at iter 0 on failure).
+
+                                         foll_pin (acq/rel)
+Test case                    VmLck (kB)  Patches 1-3      Patches 1-4
+---------------------------  ----------  ---------------  --------------
+devdax                       0->2048->0  +512/+512 OK     +512/+512 OK
+devdax_then_devmem           0->2048->0  +512/+0 LEAK     +512/+512 OK
+devmem_then_devdax           0->2048->0  +512/+0 LEAK     +512/+512 OK
+devdax_devmem_anon           0->2052->0  +513/+1 LEAK     +513/+513 OK
+devdax_devmem_devdax         0->6140->0  +1535/+511 LEAK  +1535/+1535 OK
+devmem_coalesce_then_devdax  0->2048->0  +512/+0 LEAK     +512/+512 OK
+
+Totals (type1 & type1v2): Patches 1-3: 2/12 PASS; Patches 1-4: 12/12 PASS.
+
+Additional checks on Patches 1-4:
+- devmem_devdax_devmem (type1 & type1v2, 3 iters): VmLck 0->2048->0,
+  foll_pin +512/+512 OK (14/14 PASS for the full
+  vfio_dma_mapping_devdax_test suite).  Temporary kernel logging also
+  confirmed devmem_coalesce_then_devdax coalesces into 1 interval-tree
+  node [0, 1] while devmem_devdax_devmem tracks 2 separate nodes
+  [0, 0] and [513, 513].
+- vfio_dma_mapping_mmio_test (type1 & type1v2): 6/6 PASS (full,
+  partial, and misaligned PCI BAR MMIO mappings).
+- Pure 1GiB DevDax (1GiB-aligned, verifying Intel IOMMU 1GiB PUD) and
+  pure /dev/mem reserved page (memmap=4M$0x340000000): VmLck
+  0->1048576->0 (+262144/+262144) and 0->0->0 (+0/+0), respectively.
+
+Changes since v1
+----------------
+v1: https://lore.kernel.org/kvm/20261119185659.889654-1-aaronlewis@google.com/
+
+- Patch 1: Added Reviewed-by from Vipin Sharma.
+- Patch 2:
+  - Reconcile dma->locked_vm directly on unmap/remove/replay unwind to
+    fix the mixed-mapping locked_vm leak reported on v1, and drop the
+    now-unused do_accounting/unlocked plumbing (and vfio_regions.iova).
+  - Explicitly call out the user-visible RLIMIT_MEMLOCK change in the
+    commit message (per Vipin/Alex).
+  - Kept Fixes: 3565fce3a659 ("mm, x86: get_user_pages() for dax
+    mappings"), matching KVM's a78986aae9b2, as that enabled GUP on
+    PG_reserved DevDax pages.
+  - Held off on splitting out the field/helper renames and flag
+    clearing: renaming has_rsvd -> has_pfnmap ahead of the semantic
+    change would be misleading, and those flags go away if patch 4 is
+    folded into patch 2.
+- Patch 3: Update vfio_dma_ext_locked() to check !vpfn->pfnmap.
+- Patch 4: New. Track PFNMAP IOVA page ranges in an interval tree to
+  close mixed-mapping pin leaks and drop put_pfn().
+- Patch 5: New. Add vfio_dma_mapping_devdax_test selftest.
+
+Aaron Lewis (5):
+  vfio/type1: Skip reserved PFNs in vpfn_pages()
+  vfio/type1: Track GUP vs PFNMAP in DMA map/unmap
+  vfio/type1: Track GUP vs PFNMAP in external page pinning
+  vfio/type1: Track PFNMAP ranges to fix mixed-mapping pin leaks
+  vfio: selftests: Add vfio_dma_mapping_devdax_test
+
+ drivers/vfio/vfio_iommu_type1.c               | 312 ++++++-----
+ tools/testing/selftests/vfio/Makefile         |   1 +
+ .../vfio/vfio_dma_mapping_devdax_test.c       | 493 ++++++++++++++++++
+ 3 files changed, 669 insertions(+), 137 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  Use PG_folio to identify rmappable folios
+[PATCH for 7.6 00/26] Use PG_folio to identify rmappable folios
+Author: Zi Yan <ziy@nvidia.com>
+
+This series uses the PG_folio page flag (reserved by commit b26c65bedbff4
+"mm/page-flags: remove PG_private") to identify pages belonging to
+non-hugetlb rmappable folios, and stops calling into rmap for user-mapped
+non-folio pages (e.g., driver buffers mapped via vm_insert*(),
+remap_vmalloc_range*(), or driver ->fault(), and vDSO).
+
+It is on top of mm-next-2026-12-16.
+
+It is almost the end of the year, but I would like to push this out, so
+that people are aware of the fundamental changes in MM.
+
+Happy New Year! :)
+
+Background and design
+=====================
+
+User-mapped driver/kernel pages have no anon_vma or page-cache mapping for
+reverse-mapping walks; calling into rmap only maintains mapcount,
+NR_FILE_MAPPED, and per-folio mlock state while preventing enforcing
+rmappable-folio invariants in rmap (see the TODO in
+__folio_rmap_sanity_checks() in the base tree).
+
+For ordinary buddy-allocated folios, PG_folio is set at allocation time in
+page_rmappable_folio() on every page of a non-hugetlb rmappable folio
+before the folio is unfrozen, and cleared in __free_pages_prepare() before
+returning the pages to the buddy allocator. Restored memfd-LUO folios and
+ZONE_DEVICE folios (device-private/coherent, fsdax, devdax) set PG_folio
+in their respective initialization paths. Hugetlb folios keep their own
+rmap paths and do not set PG_folio.
+
+Setting PG_folio per page aligns with the per-page memdesc direction,
+where each page will carry its own type.
+
+Overview
+========
+
+1. Preparation (patches 1-12):
+   - Mark folios rmappable before unfreezing them in the folio allocators.
+   - Allocate or initialize folios directly in:
+       a) NOMMU ramfs (via alloc_folio_pages_exact()),
+       b) SquashFS bio reads,
+       c) KHO/memfd-LUO restored folios (standalone fix),
+       d) nouveau and test_hmm migration destinations,
+       e) Btrfs extent buffers, and
+       f) device-private order-0 callers (folding zone_device_page_init()
+          into zone_device_folio_init()).
+   - Allocate the huge zero folio and movable_ops migration destinations
+     without marking them rmappable.
+
+2. Mark rmappable folios and remove PG_large_rmappable (patches 13-18):
+   - Add PG_folio helpers and set PG_folio per-page in
+     page_rmappable_folio() and folio splitting.
+   - Set PG_folio on device-private/coherent, fsdax, and devdax pages,
+     introducing PGMAP_FOLIO-keyed shared vmemmap tail templates so
+     unmarked compound MEMORY_DEVICE_GENERIC users (e.g., mshv_vtl) keep
+     PG_folio clear on shared tails.
+   - Remove PG_large_rmappable, switching readers to
+     folio_test_rmappable().
+
+3. Skip rmap for non-rmappable user-mapped pages and update docs
+   (patches 19-23):
+   - Add folio_maybe_mapped() and convert MIPS and SH aliasing D-cache
+     helpers (flushing the kernel alias in MIPS copy_user_highpage() on
+     aliasing caches when PG_dcache_dirty is clear for untracked non-zero
+     sources).
+   - Gate rmap add, dup, and remove on folio_test_rmappable() while
+     preserving refcounts, RSS, and dirty-PTE *force_flush; skip per-folio
+     mlock/munlock on non-rmappable pages; return false for
+     PM_MMAP_EXCLUSIVE; and fall back to PTEs in do_set_pmd().
+   - Document the procfs and pagemap behavior.
+
+4. Add debug assertions (patches 24-26):
+   - Replace the __folio_rmap_sanity_checks() TODO with head and
+     first/last subpage PG_folio checks, and assert PG_folio (or hugetlb
+     where applicable) in folio_add_new_anon_rmap(),
+     folio_move_anon_rmap(), rmap_walk(), and rmap_walk_locked().
+   - Assert rmappability in __filemap_add_folio() (allowing hugetlb) and
+     shmem_add_to_page_cache().
+
+User-visible changes
+====================
+
+Non-rmappable user-mapped pages keep refcounts, RSS (RssFile/RssShmem),
+and VMA-level mlock accounting (VM_LOCKED / mm->locked_vm), but no longer
+participate in rmap mapcount, NR_FILE_MAPPED, or per-folio mlock/munlock:
+
+- /proc/meminfo (Mapped), /proc/vmstat (nr_mapped), and memcg
+  file_mapped/mapped_file no longer include them.
+- /proc/PID/smaps and smaps_rollup: Rss is unchanged; shared non-rmappable
+  pages (such as [vdso]) are accounted as Private_* and contribute their
+  full (undivided) size to Pss.
+- /proc/kpagecount reports 0, /proc/kpageflags clears KPF_MMAP,
+  /proc/PID/pagemap clears bit 56 (PM_MMAP_EXCLUSIVE), and
+  /proc/PID/numa_maps omits them from mapmax=.
+- With CONFIG_TRANSPARENT_HUGEPAGE=y, removing PG_large_rmappable causes
+  hwpoison-inject debugfs (hwpoison_filter()) to treat compound
+  fsdax/devdax folios as KPF_THP (/proc/kpageflags still skips
+  ZONE_DEVICE).
+- For some multiply-mapped driver pages, losing mapcount-based sharing
+  information can change move_pages() per-page status from -EACCES to
+  -EBUSY, cause mbind(MPOL_MF_STRICT | MPOL_MF_MOVE) to report -EIO when
+  migration is attempted and fails, and stop NUMA hinting from setting
+  TNF_SHARED where sharing depends on mapcount.
+
+THP allocation overhead
+=======================
+
+Non-atomic __SetPageFolio() marks every page of a folio at allocation
+time. The measurement ran in a VM (AMD Threadripper 3960X CPU, identical
+non-debug kernels without DEBUG_VM/KASAN/PAGE_OWNER/PAGE_TABLE_CHECK/
+LOCKDEP, pinned to CPU 0, median of 3 runs) comparing patch 1 (before
+PG_folio) against the full series:
+
+  Benchmark                         Base      Series       Delta
+  -------------------------------------------------------------------------
+  folio_alloc(o0)+put (500k)       71 ns       74 ns     +3 ns   (+4.2%)
+  folio_alloc(o4)+put (200k)      129 ns      171 ns    +42 ns  (+32.6%)
+  folio_alloc(o9)+put (100k)     1374 ns     2023 ns   +649 ns  (+47.2%)
+  batch128 o9 alloc (no zero)     467 ns     1120 ns   +653 ns (+139.8%)
+  batch128 o9 free  (no zero)    1108 ns     1104 ns     -4 ns   (-0.4%)
+  folio_alloc(o9|ZERO) hot       31.7 us     32.6 us   +0.9 us   (+2.8%)
+  batch128 o9 alloc (ZERO)      147.5 us    148.5 us   +1.0 us   (+0.7%)
+  userspace 2M THP fault        154.3 us    154.2 us   -0.1 us  (-0.06%)
+
+The 512-page __SetPageFolio() loop adds ~650 ns (~1.27 ns/page) per 2 MiB
+THP allocation (+47.2% for unzeroed alloc+free, +139.8% for isolated
+unzeroed batch alloc), with no measurable increase in free time since
+__free_pages_prepare() already touches every subpage. Against batched
+2 MiB zeroing the increase is +0.7%, and userspace 2 MiB anonymous THP
+faults (512 MiB, 20 rounds) were essentially unchanged. Folding the
+marking into compound tail preparation (prep_compound_tail()) can be
+explored later if unzeroed large-folio allocation overhead becomes a
+concern.
+
+Testing
+=======
+
+Runtime testing in a VM with CONFIG_DEBUG_VM=y, CONFIG_DEBUG_VM_PGFLAGS=y,
+CONFIG_PAGE_TABLE_CHECK=y, page_table_check=on, and emulated devdax/fsdax
+NVDIMMs (0 dmesg warnings, BUGs, bad_page, print_bad_pte, or
+page_table_check errors):
+
+- mm selftests (0 failures): cow (770 pass, 8 xfail), gup_longterm (50
+  pass, GUP_TEST=y), hmm-tests (38 pass, 40 device-coherent skipped with
+  test_hmm.ko), migration (6 pass), split_huge_page_test (19 pass, 43
+  skip), khugepaged (76 pass, 1 skip), uffd-unit-tests (111 pass, 11
+  skip), rmap (5 pass), mlock2-tests (15 pass), pagemap_ioctl (119 pass),
+  ksm_functional_tests (11 pass, PROC_MEM_ALWAYS_FORCE=y), and hugetlb
+  selftests (hugetlb-mmap, hugetlb-mremap, hugetlb-madvise,
+  hugetlb_fault_after_madv, hugetlb-shm, hugetlb_madv_vs_map: 10 pass).
+- Non-rmappable user mappings and net: compound PACKET_RX_RING (order-4)
+  fork covering both 1-page and batched copy/zap paths, io_uring SQ/SQE
+  mmap + fork, fork + ptrace write (CoW) into vDSO, and KVM vCPU mmap +
+  mlock + fork (PM_MMAP_EXCLUSIVE == 0 verified on all four original
+  non-rmappable mappings before CoW); psock_tpacket (V1/V2/V3 RX/TX),
+  tcp_mmap -z -i (1 GiB zerocopy loopback), and uprobes.
+- Filesystems and DAX: Btrfs remount metadata readback (256 MiB, 400
+  files, drop_caches + sha256sum), XFS fsdax (-o dax=always) mmap + fork +
+  ftruncate, devdax 1 GiB PUD-aligned mmap + fork, and a test module
+  verifying distinct shared vmemmap tail templates (PageFolio set vs.
+  clear) on the same ZONE_DEVICE node in both cold creation orders (order
+  9 marked->unmarked and order 7 unmarked->marked).
+
+Build testing:
+- x86-64: full bzImage with THP=n + DEBUG_VM + HUGETLB + PAGE_TABLE_CHECK,
+  NUMA=n (patch 1 and HEAD), and
+  DEBUG_VM/PAGE_MAPCOUNT/THP/HUGETLB/ZONE_DEVICE combinations.
+- Cross builds: riscv64 NOMMU (nommu_virt_defconfig + ramfs), MIPS32/64
+  Malta, PowerPC64 LE (radix/hash 4K/64K), arm64 (4K/64K), and x86-32.
+
+LLM use
+=======
+
+LLMs were used to plan, review, and test the patchset.
+
+Note
+===
+The pages/folios restored via kho_restore_folio() in
+memfd_luo_retrieve_folio() are already refcounted and can be seen by PFN
+walkers, a separate fix is needed to prevent that by restoring pages/folios
+in frozen state.
+
+Signed-off-by: Zi Yan <ziy@nvidia.com>
+---
+Zi Yan (26):
+      mm: mark folios rmappable before unfreezing them
+      mm/page_alloc: add alloc_folio_pages_exact() for NOMMU
+      ramfs: use alloc_folio_pages_exact() in ramfs_nommu_expand_for_mapping()
+      squashfs: use folio_alloc() in squashfs_bio_read()
+      mm/memfd_luo: mark restored memfd folio rmappable
+      drm/nouveau: allocate folio instead of page when order is 0
+      lib/test_hmm: allocate folio instead of page when order is 0
+      btrfs: use btrfs_alloc_folio_array() for folio allocation
+      mm/zone_device: use zone_device_folio_init() for device private folios
+      mm/zone_device: convert zone_device_page_init() to zone_device_folio_init()
+      mm: stop allocating zero_folio with folio_alloc()
+      mm/compaction,migrate: do not mark movable_ops destination pages rmappable
+      mm: add PG_folio for rmappable folios except hugetlb
+      mm/zone_device: set PG_folio in zone_device_folio_init()
+      fs/dax: set PG_folio on a fsdax folio at its initialization
+      mm/vmemmap-optimization: support PG_folio on shared tail pages
+      mm/memremap, dax: set PG_folio on devdax pages
+      mm: remove PG_large_rmappable and its users
+      mm: add folio_maybe_mapped() helper
+      mips/mm: use folio_maybe_mapped() in aliasing D-cache helpers
+      sh/mm: use folio_maybe_mapped() in aliasing D-cache helpers
+      mm: skip rmap operations for non-rmappable folios/pages
+      docs/mm: document procfs and pagemap behavior for non-rmappable pages
+      mm/rmap: make sure only rmappable and hugetlb folios can enter rmap code
+      mm/filemap: __filemap_add_folio() only gets rmappable folios and hugetlb
+      mm/shmem: shmem_add_to_page_cache() only gets rmappable folios
+
+ Documentation/admin-guide/mm/pagemap.rst  | 12 ++++++--
+ Documentation/filesystems/proc.rst        | 13 ++++++--
+ Documentation/mm/vmemmap-optimization.rst |  9 +++---
+ arch/mips/mm/c-r4k.c                      |  2 +-
+ arch/mips/mm/cache.c                      |  3 +-
+ arch/mips/mm/init.c                       | 16 ++++++++--
+ arch/powerpc/kvm/book3s_hv_uvmem.c        |  2 +-
+ arch/sh/mm/cache-sh4.c                    |  2 +-
+ arch/sh/mm/cache.c                        |  9 +++---
+ drivers/dax/device.c                      | 16 ++++++++++
+ drivers/gpu/drm/amd/amdkfd/kfd_migrate.c  |  2 +-
+ drivers/gpu/drm/nouveau/nouveau_dmem.c    |  2 +-
+ fs/btrfs/extent_io.c                      |  6 ++--
+ fs/dax.c                                  | 16 +++++++++-
+ fs/proc/page.c                            |  4 +--
+ fs/proc/task_mmu.c                        |  3 ++
+ fs/ramfs/file-nommu.c                     | 15 ++-------
+ fs/squashfs/block.c                       |  8 +++--
+ include/linux/gfp.h                       |  6 ++++
+ include/linux/memremap.h                  | 25 +++++++++------
+ include/linux/mm.h                        | 40 ++++++++++++++++++++----
+ include/linux/page-flags.h                | 27 +++++++++++++---
+ include/linux/rmap.h                      | 16 +++-------
+ include/linux/vmemmap-optimization.h      |  5 +--
+ lib/test_hmm.c                            |  3 +-
+ mm/compaction.c                           |  9 ++++--
+ mm/filemap.c                              |  2 ++
+ mm/huge_memory.c                          | 22 ++++++-------
+ mm/hugetlb.c                              |  2 +-
+ mm/internal.h                             | 33 ++++++++++++++++++--
+ mm/memfd_luo.c                            |  1 +
+ mm/memory.c                               | 24 ++++++++++-----
+ mm/mempolicy.c                            |  9 +++---
+ mm/memremap.c                             | 22 ++++++++-----
+ mm/migrate.c                              |  9 +++++-
+ mm/migrate_device.c                       |  1 -
+ mm/mlock.c                                |  3 +-
+ mm/mm_init.c                              | 11 +++++--
+ mm/mm_init.h                              |  2 +-
+ mm/page_alloc.c                           | 51 +++++++++++++++++++++++++++++--
+ mm/rmap.c                                 | 10 ++++++
+ mm/shmem.c                                |  1 +
+ mm/sparse-vmemmap.c                       | 15 +++++++--
+ mm/vmemmap-optimization.c                 | 24 ++++++++++-----
+ 44 files changed, 379 insertions(+), 134 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  mm: mark folios rmappable before unfreezing
+[PATCH for 7.6 01/26] mm: mark folios rmappable before unfreezing
+Author: Zi Yan <ziy@nvidia.com>
+
+At folio allocation paths, a page with refcount 1 is allocated and then
+converted to a folio by calling page_rmappable_folio(). As a result,
+speculative references can succeed on the page with refcount 1, e.g.,
+GUP-fast through a stale PTE or a PFN walker using folio_try_get(). They
+can then observe the folio before page_rmappable_folio() has set it up.
+
+Reorder the code so that page_rmappable_folio() is called on frozen pages
+and then the folios are unfrozen.
+
+This prepares for setting PG_folio in page_rmappable_folio(): the flag will
+then be set when the page is frozen, and published together with the
+refcount.
+
+Signed-off-by: Zi Yan <ziy@nvidia.com>
+To: Vlastimil Babka <vbabka@kernel.org>
+To: Johannes Weiner <hannes@cmpxchg.org>
+To: Andrew Morton <akpm@linux-foundation.org>
+To: David Hildenbrand <david@kernel.org>
+To: Gregory Price <gourry@gourry.net>
+Cc: Suren Baghdasaryan <surenb@google.com>
+Cc: Michal Hocko <mhocko@suse.com>
+Cc: Brendan Jackman <brendan.jackman@linux.dev>
+Cc: Zi Yan <ziy@nvidia.com>
+Cc: "Liam R. Howlett" <liam@infradead.org>
+Cc: Mike Rapoport <rppt@kernel.org>
+Cc: Joshua Hahn <joshua.hahnjy@gmail.com>
+Cc: Rakie Kim <rakie.kim@sk.com>
+Cc: Ying Huang <ying.huang@linux.alibaba.com>
+Cc: linux-mm@kvack.org
+Cc: linux-kernel@vger.kernel.org
+---
+ mm/compaction.c |  3 +--
+ mm/internal.h   | 15 +++++++++++++++
+ mm/mempolicy.c  |  9 ++++-----
+ mm/page_alloc.c |  5 +++--
+ 4 files changed, 23 insertions(+), 9 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Reject stage-2 access flag faults for protected VMs
+[PATCH v8 01/12] KVM: arm64: Reject stage-2 access flag faults for protected VMs
+Author: Steven Price <steven.price@arm.com>
+
+Protected VMs do not use stage-2 access flags. Reject an unexpected
+access flag fault before calling handle_access_fault(), which cannot
+make the mapping young for pKVM and would otherwise report the fault as
+handled.
+
+This applies to both pKVM and CCA realms, so establish the common
+behavior before introducing realm stage-2 MMU operations.
+
+Signed-off-by: Steven Price <steven.price@arm.com>
+---
+New patch for v8
+---
+ arch/arm64/kvm/mmu.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: CCA: Prepare Realm memory management
+[PATCH v8 00/12] KVM: arm64: CCA: Prepare Realm memory management
+Author: Steven Price <steven.price@arm.com>
+
+This series adds the memory management plumbing for CCA, building on the
+basic RMM support [1]. Thanks to everyone who reviewed and tested the
+earlier versions. Because of the changes to the teardown paths I
+haven't kept the Tested-by tags and I'd appreciate it if you could double
+check everything still works.
+
+The first patch is new and rejects unexpected stage-2 access-flag faults
+for both pKVM and CCA Realms. The remaining patches introduce internal
+Realm VM state, prepare Realm stage-2 setup and teardown, and provide
+RTT mapping and invalidation helpers.  Realm memslots are restricted to
+the lower half of the IPA space because the protected and shared halves
+alias each other. The final patch connects the helpers to KVM's stage-2
+MMU operations.
+
+This is the memory management portion of the larger Realm host series.
+Realm descriptor creation, REC entry and exit, activation, and the new
+uAPI follow in the integration stack. This series alone does not enable
+Realm creation.
+
+The integration branch [2] includes Realm creation, REC entry and exit,
+and the remaining host support on top of this series. The MM branch [3]
+contains just this series.
+
+Changes since v7:
+- Split the protected-VM access-flag fault check into a preparatory patch
+  so it covers both pKVM and Realms before Realm MMU operations are added.
+- Move the DYING state transition into stage-2 teardown and unmap the
+  protected IPA half even after failed activation leaves a Realm DEAD.
+- Yield during the RTT teardown walk, and keep root RTT pages counted as
+  secondary page tables when they must remain pinned after an error.
+- Define the protected-IPA helper in the RTT teardown patch, before its
+  first use, so that intermediate patch builds.
+- Pin granules when RTT cleanup undelegation fails and RMM progress is
+  unknown. Limit runtime fault cleanup to granules actually reached by
+  delegation, and assert the stage-2 write lock is held there.
+
+Changes since v6:
+- Clarify which Realm lifecycle states are internal to KVM.
+- Account the SRO allocation to the VM. Improve private invalidation's
+  cache top-up retry and continue after an undelegation error.
+- Serialize final Realm teardown with configuration changes. Correct
+  the RTT walk at the end of a partial range, and retain references
+  to root RTT pages that may remain delegated on teardown failure.
+- Retry mapping an already delegated page instead of assuming another
+  vCPU installed its mapping. Pin remaining pages when failed
+  undelegation leaves progress unknown.
+- Warn and reject unexpected Realm access-flag faults.
+- Add Reviewed-by tags from Jonathan Cameron, Kohei Enju, Suzuki K
+  Poulose and Fuad Tabba.
+
+Changes since v5:
+- Drop the guest_memfd mmap patch altogether.
+- Move RTT teardown after the RTT mapping and invalidation helpers.
+  Private invalidation can top up its local cache after dropping
+  mmu_lock, then restart the RTT walk. Shared invalidation retains
+  atomic splits and its block-unmap fallback.
+- Move protected VM fault lock, cache, pre-fault and stage-2 debugfs
+  decisions into a separate VM flavour patch. The Realm fault and
+  stage-2 operations patches now focus on Realm-specific behaviour.
+- Add Reviewed-by tags from Suzuki K Poulose and Fuad Tabba.
+
+Changes since v4:
+- Permit private-only guest_memfd backing by dropping the arm64 memslot
+  check that previously required mmap-capable guest_memfd.
+- Restrict Realm memslots to the protected IPA half and advertise Realm
+  private-memory support in separate patches. Remove the early
+  post-creation Realm memslot change restriction; faults validate the
+  guest_memfd state when mappings are made.
+- Unmap only private mappings during Realm teardown. Drop RTT folding
+  during unmap; shared invalidation uses atomic splits and unmaps the
+  enclosing block if a split cannot be allocated.
+- Preserve completed RMI mappings on partial failure or interruption,
+  and account for partially mapped writable backing memory.
+- Skip stage-2 debugfs dumps for Realms because the host cannot read
+  their RTTs.
+
+Changes since v3:
+- Keep pKVM-specific protected VM handling in the nVHE path and move
+  stage-2 destruction dispatch before basic Realm infrastructure.
+- Derive the Realm RTT start level from VTCR, matching KVM's minimum
+  two-level stage-2 layout for narrow IPAs on 64K-page hosts.
+- Split Realm guest_memfd and userspace-backed faults into dedicated
+  paths, leaving the native fault handlers unchanged.
+- Unmap earlier shared mappings when a later RMI map call fails.
+- Clarify the early memslot validation rationale and the arm64-wide
+  effect of in-place guest_memfd conversion.
+
+Changes since v2:
+- Move RMM mode reservation and RMI availability and feature checks to
+  the integration stack.
+- Require mmap-capable guest_memfd backing for all arm64 VMs and route
+  all guest_memfd faults through gmem_abort().
+- Store the Realm Descriptor physical address from initial Realm setup,
+  and improve SRO cleanup and RTT teardown error handling.
+- Use a local MMU cache for RTT invalidation, handle failed splits, and
+  validate returned RTT levels.
+- Bound protected RMI mapping calls to the encoded range and tighten
+  RTT creation, retry, and error handling.
+- Split common stage-2 destruction dispatch into its own patch before
+  registering the Realm stage-2 MMU operations.
+
+Changes since v1:
+- Add a guest_memfd prerequisite patch that checks whether the backing
+  file supports mmap when preparing an arm64 memslot.
+- Combine the RMI availability and feature checks into one patch, and
+  move Realm vCPU feature restrictions to the integration stack.
+- Correct Realm IPA sizing and RTT teardown, including teardown before
+  activation, RTT accounting, and handling of missing or folded RTTs.
+- Rework RTT mapping to respect IPA and physical alignment, handle
+  partial RMI progress, and retry interrupted operations.
+- Preserve private mappings when a Realm guest_memfd memslot deletion is
+  rejected, and tighten Realm fault handling and stage-2 destruction.
+
+[1] https://lore.kernel.org/all/20261007073537.2454351-1-suzuki.poulose@arm.com/
+[2] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v8/integration
+[3] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v8/mm
+
+Steven Price (8):
+  KVM: arm64: Reject stage-2 access flag faults for protected VMs
+  KVM: arm64: Dispatch stage-2 destruction by VM flavor
+  KVM: arm64: CCA: Add basic infrastructure for creating a realm
+  KVM: arm64: CCA: Add Realm RTT mapping and invalidation helpers
+  KVM: arm64: CCA: Destroy RTTs
+  KVM: arm64: CCA: Advertise private memory support for Realms
+  KVM: arm64: Select protected VM behaviour by VM flavour
+  KVM: arm64: CCA: Support runtime faulting of memory
+
+Suzuki K Poulose (4):
+  KVM: arm64: CCA: Introduce Realms
+  KVM: arm64: Pass range filter to stage2_unmap_range
+  KVM: arm64: CCA: Restrict Realm memslots to the lower IPA half
+  KVM: arm64: CCA: Add Realm stage-2 MMU operations
+
+ arch/arm64/include/asm/kvm_emulate.h |  29 +
+ arch/arm64/include/asm/kvm_host.h    |  27 +-
+ arch/arm64/include/asm/kvm_mmu.h     |   4 +-
+ arch/arm64/include/asm/kvm_rmi.h     | 107 ++++
+ arch/arm64/kvm/Kconfig               |   1 +
+ arch/arm64/kvm/Makefile              |   2 +-
+ arch/arm64/kvm/arm.c                 |  13 +-
+ arch/arm64/kvm/mmu.c                 | 322 +++++++++--
+ arch/arm64/kvm/pkvm.c                |   2 +-
+ arch/arm64/kvm/psci.c                |   3 +-
+ arch/arm64/kvm/ptdump.c              |   4 +-
+ arch/arm64/kvm/rmi.c                 | 837 +++++++++++++++++++++++++++
+ drivers/firmware/arm_rmm/rmi.c       |  10 -
+ include/linux/arm-rmi-cmds.h         |   8 +
+ 14 files changed, 1308 insertions(+), 61 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vhost-scsi: reject T10 PI segments that split a tuple
+[PATCH v2 1/2] vhost-scsi: reject T10 PI segments that split a tuple
+Author: Paulneja <paulnejaoff@gmail.com>
+
+With VIRTIO_SCSI_F_T10_PI negotiated, the guest supplies the PI buffer
+and vhost_scsi_map_to_sgl() maps it into the protection scatterlist as
+is. The alignment check there only covers data segments.
+
+sbc_dif_generate() and sbc_dif_verify() walk that scatterlist in tuples
+of 8 bytes and assume each entry holds whole tuples, and the block layer
+integrity code does not handle a PI payload that ends in the middle of a
+tuple. A guest can pass a PI segment that splits a tuple, either through
+its length or by crossing a page boundary, and make the host read or
+write past the end of a scatterlist entry, or spin forever in the block
+layer if the LUN sits on a disk with PI support.
+
+Reject PI entries whose length is not a multiple of the tuple size. The
+offset is not checked, so a guest that packs the PI right after the
+request header with VIRTIO_F_ANY_LAYOUT keeps working as long as no
+tuple crosses a page.
+
+Unlike data, PI has no bounce buffer fallback, and returning -EINVAL
+from vhost_scsi_mapal() makes vhost_scsi_handle_vq() drop the request
+without completing the descriptor. Return -EIO instead, so the command
+completes with VIRTIO_SCSI_S_BAD_TARGET.
+
+Found with the help of an LLM. Reproduced, and the fix tested, under
+QEMU/KVM with KASAN. Details are in the cover letter.
+
+Fixes: 95e7c4341b8e ("vhost/scsi: Enable T10 PI IOV -> SGL memory mapping")
+Cc: stable@vger.kernel.org
+Signed-off-by: Paulneja <paulnejaoff@gmail.com>
+---
+v2: Check only the length of each PI entry, so layouts allowed by
+VIRTIO_F_ANY_LAYOUT that keep every tuple whole still work, and return
+-EIO so the guest gets a response. Both points came from Sashiko's
+review of v1. New subject, since the check is no longer about alignment.
+
+Note for stable: before 7.4, the error label in vhost_scsi_map_to_sgl()
+is named revert_iter_get_pages, so a backport to 6.18.y and 7.3.y needs
+only that rename. Build tested that way on 6.18.68 and 7.3.9. On 6.12.y
+both hunks need their context adjusted by hand.
+
+ drivers/vhost/scsi.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  vhost-scsi, target: validate T10 PI scatterlists supplied by the guest
+[PATCH v2 0/2] vhost-scsi, target: validate T10 PI scatterlists supplied by the guest
+Author: Paulneja <paulnejaoff@gmail.com>
+
+With VIRTIO_SCSI_F_T10_PI negotiated, a vhost-scsi guest hands over a PI
+buffer with each command, and vhost-scsi maps it into the protection
+scatterlist without looking at its layout. The DIF code in the target
+core walks that list in tuples of 8 bytes and assumes each entry holds
+whole tuples, and the block layer integrity code does not expect a PI
+payload that ends in the middle of a tuple.
+
+So a guest can send a PI segment that splits a tuple, through its size
+or by crossing a page boundary, and make the host kernel access memory
+past the end of a scatterlist entry. What happens depends on the LUN
+setup:
+
+ 1. An out-of-bounds write in sbc_dif_generate(), for a READ with
+    fabric_prot_type set or a WRITE to a LUN with PI.
+ 2. An out-of-bounds read in sbc_dif_verify().
+ 3. With an iblock LUN on a disk formatted with PI, where LIO turns PI
+    on by itself, a KASAN slab-out-of-bounds read in
+    blk_integrity_copy_to_tuple() followed by an endless loop in a
+    target_submission kworker on 7.3 and later. On 6.12 and 6.18 it is a
+    conditional write past the PI buffer from
+    t10_pi_type1_prepare()/_complete() instead.
+
+Patch 1 rejects PI segments that split a tuple in vhost-scsi, where the
+untrusted buffer comes in, and fails those commands with
+VIRTIO_SCSI_S_BAD_TARGET. That alone stops every malformed request in
+the tests below. Patch 2 adds a similar check in target_submit_prep()
+for any fabric that passes a protection scatterlist: every entry must
+hold whole tuples, and the list must not be shorter than
+cmd->prot_length. It is the counterpart, for the protection scatterlist,
+of Jia Jia's "scsi: target: reject undersized passthrough data
+scatterlists" and does not depend on it.
+
+Affected versions:
+
+The PI mapping goes back to v3.16 (95e7c4341b8e), the READ path to v4.1.
+Reproduced under QEMU/KVM on v6.6, v6.12, v6.18, v7.3, 6.12.122,
+6.18.68, 7.3.9, v7.4-rc7 and next-20261215.
+
+WRITE with WRPROTECT=0 to a LUN with PI only became affected with
+1f5bc40e33d ("vhost-scsi: do not count PI bytes in the data length"),
+which is in 7.4-rc2 and in the stable releases above. Before that, such
+commands failed the transfer length check, and reverting it on 7.4-rc7
+brings that failure back while READ stays affected. WRITE with WRPROTECT
+set goes through sbc_dif_verify() and is affected either way.
+
+The code is unchanged in mainline as of d74658b96e25 and in
+next-20261215, and the series applies cleanly to d74658b96e25.
+
+Exposure is limited to hosts running vhost-scsi with T10 PI offered to
+the guest. QEMU's vhost-scsi "t10_pi" property is off by default.
+
+Backporting:
+
+Patch 2 applies cleanly to 6.12.y, 6.18.y and 7.3.y. Patch 1 uses an
+error label that is called revert_iter_get_pages before 7.4. On 6.18.y
+and 7.3.y that rename is the only change needed. On 6.12.y the context
+differs too. See the note in patch 1.
+
+Testing:
+
+x86_64 under QEMU/KVM, no network, 7.4-rc7 with KASAN and UBSAN. Lockdep
+was enabled too, but a lockdep warning that predates this series fires
+at VHOST_SCSI_SET_ENDPOINT and turns it off before the test starts, so
+it did not cover the test itself. The reproducer is a small userspace
+vhost-scsi frontend: it opens /dev/vhost-scsi, negotiates T10 PI and
+sends READ(10)/WRITE(10) with malformed and valid PI. A configfs script
+sets up the fileio and iblock backends (scsi_debug dif=1 dix=1 for the
+latter).
+
+Without the series the out-of-bounds write hits 1000 times out of 1000,
+and the test fails 4 of 13 cases on the fabric setup, 1 of 5 on fileio
+with PI, and 1 of 6 on iblock, the last one with KASAN and an RCU stall.
+With v2, all 24 cases pass, with no KASAN report and no stall. Malformed
+PI is rejected without touching memory outside the PI buffer, and every
+malformed command now gets a response. Valid PI still works: 1 and 4
+blocks, a buffer crossing a page boundary at an aligned offset, PI at
+offsets 4 and 59 within a page, PI split over two descriptors, WRPROTECT
+checks with a good and a bad guard tag, and reading stored PI back. v1
+failed the four cases with PI at unaligned offsets.
+
+Patch 1 alone and patch 2 alone each pass all 24 cases as well. With
+patch 2 alone, malformed requests fail with CHECK CONDITION.
+
+The bare metal run described in v1 was done with v1: an x86_64 box with
+a distribution 7.3.8 build, where stock and rebuilt unpatched modules
+showed the bug on fabric and on fileio with PI, and the patched modules
+passed. v2 was tested under QEMU only.
+
+Not tested: architectures other than x86_64, a real guest driver with
+QEMU t10_pi=on (the frontend stands in for it), and real PI hardware.
+
+The reproducer went to the maintainers privately with v1.
+
+Changes in v2:
+
+Patch 1 now checks only the length of each PI entry and no longer its
+offset, so layouts allowed by VIRTIO_F_ANY_LAYOUT that keep every tuple
+whole are not rejected. It also returns -EIO instead of -EINVAL, so the
+guest gets a response instead of a descriptor that is never completed.
+Both points came from Sashiko's review of v1. The subject changed to
+match, since the check is no longer about alignment. Patch 2 is
+unchanged. The tests gained valid PI at unaligned offsets, and the
+testing notes now say that lockdep did not cover the test, which v1 did
+not make clear.
+
+v1: https://lore.kernel.org/r/20261216061103.2950294-1-paulnejaoff@gmail.com
+
+Tool disclosure:
+
+This work was assisted by an LLM. I reviewed the series and the test
+results, reproduced the problem under QEMU/KVM and ran the test on bare
+metal myself, and take responsibility for the changes.
+
+Paulneja (2):
+  vhost-scsi: reject T10 PI segments that split a tuple
+  scsi: target: reject malformed passthrough protection scatterlists
+
+ drivers/target/target_core_transport.c | 33 ++++++++++++++++++++++++++
+ drivers/vhost/scsi.c                   | 13 +++++++++-
+ 2 files changed, 45 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  nitro_enclaves: Allow the CPU pool to span NUMA nodes
+[PATCH v2 01/40] nitro_enclaves: Allow the CPU pool to span NUMA nodes
+Author: Alexander Graf <graf@amazon.com>
+
+With Nitro Sandboxes, we allow users to span a sandbox across multiple
+NUMA nodes and place their sandbox on a NUMA node different from 0.
+Allow the ne_cpus= CPU pool to span NUMA nodes.
+
+Signed-off-by: Alexander Graf <graf@amazon.com>
+---
+v1 -> v2:
+
+  - Adapt to the CPU pool fixes that build the pool before publishing it
+
+ Documentation/virt/ne_overview.rst        |   3 +-
+ drivers/virt/nitro_enclaves/ne_misc_dev.c | 199 +++++++++++++++-------
+ drivers/virt/nitro_enclaves/ne_misc_dev.h |   5 +-
+ include/uapi/linux/nitro_enclaves.h       |  22 ++-
+ samples/nitro_enclaves/ne_ioctl_sample.c  |  10 +-
+ 5 files changed, 164 insertions(+), 75 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  nitro_enclaves: Add support for Nitro Sandboxes
+[PATCH v2 00/40] nitro_enclaves: Add support for Nitro Sandboxes
+Author: Alexander Graf <graf@amazon.com>
+
+Nitro Sandboxes [1] are a new EC2 feature that build on top of the
+technical foundations of Nitro Enclaves - an EC2 feature that allows
+you to spawn a virtio-vsock-only VM sibling constructed out of resources
+donated by the VM you execute in.
+
+Nitro Sandboxes build on that concept and the same hypervisor interface,
+but add the ability to implement virtio devices in the parent, run vCPUs
+oversubscribed, add device hotplug support and allow to spawn a sandbox
+without attestation, but shared memory. They also boot a full EC2-like VM
+that runs with a UEFI stack and executes the EIF-wrapped kernel as UEFI
+executable.
+
+In combination, Nitro Sandboxes provide a way to create a confidential
+compute VM for almost all workloads, but without the biggest gaps that
+other confidential compute offerings have: The parent has no timing
+control and the parent also has no control over the base device model,
+such as timers, PCIe, UART, etc. All base devices are implemented in
+Nitro.
+
+This series adds parent-side support for Nitro Sandboxes to the
+nitro_enclaves driver.
+
+This supports adds a few non-obvious technical foundations:
+
+guest_memfd like CMA allocator - With Nitro Enclaves, memory came from
+hugetlbfs and user space maintained visibility into it. That led to a
+few problems. With this new enablement, we add a guest_memfd like
+allocator that seeds from CMA, allows the parent to seed the EIF before
+hand-over and then loses any mechanism to access donated memory. Thanks
+to CMA, it also provides much larger contiguous chunks than 2M huge pages.
+
+Virtio notifications - To implement virtio in the parent, we need to
+handle notifications in both directions. Parent to sandbox goes through
+a BAR write; sandbox to parent through multiplexed IRQs. We provide
+eventfd support in both directions, which also enables vhost support.
+
+NUMA - With Nitro Sandboxes, NUMA became a first class citizen and all
+APIs now support NUMA targeting.
+
+Memory Donations - Every sandbox requires hypervisor memory. To allow
+for a larger scale of sandboxes you can run, we add a way to donate
+memory from the parent to the hypervisor. The user visible effect of
+that is that there is a slot limit sysfs file which you can increase.
+On write, we allocate physically contiguous CMA memory and donate it.
+
+This series depends on v3 of "nitro_enclaves: Fix enclave release, command
+retries and the CPU pool", which I posted earlier at
+https://lore.kernel.org/r/cover.1797062400.git.graf@amazon.com
+
+I used Kiro, an AI coding assistant running Claude Opus and GPT models,
+to draft the initial code and patch descritptions.
+
+I validated all new functionality on x86_64 and arm64 as well as ensured
+that Nitro Enclaves are still fully functional after this patch series.
+
+[1] https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nitro-sandboxes.html
+
+Alex
+
+Changes in v2:
+
+  - Rebase onto v7.4-rc6
+  - Allow NE_ALLOC_MEMORY on a running enclave
+  - Say "flags" instead of "flag word" in the uapi header
+  - Rebase onto the reworked CPU pool fixes (Sashiko)
+  - Say the slot pool granule size in the donation patch
+  - Charge NE_ALLOC_MEMORY to the user instead of to the mm
+  - Copy from user space before taking a lock the event worker waits for
+  - Show slot_pool only on a device with a slot pool, and make limit root
+    only
+  - Refuse NE_SET_INFO_PAGE, NE_ADD_DEVICE and NE_UPDATE_DEVICE_CONFIG on a
+    slot without NE_ENCLAVE_PCIE_MODE
+
+v1: https://lore.kernel.org/r/cover.1794300002.git.graf@amazon.com
+
+Alexander Graf (40):
+  nitro_enclaves: Allow the CPU pool to span NUMA nodes
+  nitro_enclaves: Add NE_ADD_ANY_VCPU
+  nitro_enclaves: Expose CPU pool state under sysfs
+  nitro_enclaves: Document multi-NUMA CPU pools
+  dma-contiguous: add dma_get_numa_cma_area() accessor
+  nitro_enclaves: Add NE_ALLOC_MEMORY ioctl
+  nitro_enclaves: Add NE_MEMORY_SHARED
+  nitro_enclaves: Add NE_ADD_MEMORY_REGION
+  nitro_enclaves: Document the memory pool
+  nitro_enclaves: Add NE_CREATE_VM2 with a launch flag word
+  nitro_enclaves: Add NE_ENCLAVE_PCIE_MODE launch flag
+  nitro_enclaves: Name the device's error codes in the UAPI header
+  nitro_enclaves: Log a reached device limit at info level
+  nitro_enclaves: Add NE_SET_INFO_PAGE
+  nitro_enclaves: Document the info page in the memory pool
+  nitro_enclaves: Turn the command reply into a per-command union
+  nitro_enclaves: Add the slot pool donation commands
+  nitro_enclaves: Donate memory for the slot pool
+  nitro_enclaves: Add the slot pool growth commands
+  nitro_enclaves: Add a helper to grow the slot pool
+  nitro_enclaves: Document the slot pool
+  nitro_enclaves: Expose slot pool state under sysfs
+  nitro_enclaves: Add the device add command
+  nitro_enclaves: Add NE_ADD_DEVICE
+  nitro_enclaves: Read the interrupt multiplexer geometry at probe
+  nitro_enclaves: Donate a bitmap page per multiplexed vector
+  nitro_enclaves: Dispatch multiplexed interrupts to per-queue bindings
+  nitro_enclaves: Add NE_SET_NOTIFY_EVENTFD
+  nitro_enclaves: Report the device's info notification
+  nitro_enclaves: Count multiplexed interrupts under debugfs
+  nitro_enclaves: Map the doorbell window at probe
+  nitro_enclaves: Add NE_SET_VRING_CALL
+  nitro_enclaves: Assert the layout of the ioctl argument structs
+  nitro_enclaves: Pass on the Nitro Sandbox launch flags
+  nitro_enclaves: Add NE_ENCLAVE_DIRECT_MODE
+  nitro_enclaves: Add NE_ENCLAVE_PCIE_HOTPLUG_MODE
+  nitro_enclaves: Add NE_ENCLAVE_CPU_OVERCOMMIT_MODE
+  nitro_enclaves: Add NE_GET_CAPS
+  nitro_enclaves: Add NE_UPDATE_DEVICE_CONFIG
+  nitro_enclaves: Document the driver side of Nitro Sandboxes
+
+ .../sysfs-devices-virtual-misc-nitro_enclaves |  235 +
+ Documentation/virt/ne_overview.rst            |  256 +-
+ MAINTAINERS                                   |    1 +
+ drivers/virt/nitro_enclaves/Kconfig           |    3 +
+ drivers/virt/nitro_enclaves/ne_misc_dev.c     | 5071 +++++++++++++++--
+ drivers/virt/nitro_enclaves/ne_misc_dev.h     |  206 +-
+ .../virt/nitro_enclaves/ne_misc_dev_test.c    |   22 +
+ drivers/virt/nitro_enclaves/ne_pci_dev.c      | 1600 +++++-
+ drivers/virt/nitro_enclaves/ne_pci_dev.h      |  599 +-
+ include/linux/dma-map-ops.h                   |    7 +
+ include/linux/sched/user.h                    |    2 +-
+ include/uapi/linux/nitro_enclaves.h           | 1184 +++-
+ kernel/dma/contiguous.c                       |   36 +
+ samples/nitro_enclaves/ne_ioctl_sample.c      |   10 +-
+ 14 files changed, 8546 insertions(+), 686 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: nv: Make non-shareable range TLBIs UNDEF
+[PATCH 1/3] KVM: arm64: nv: Make non-shareable range TLBIs UNDEF
+Author: Dan Carpenter <dan@pereq.eu>
+
+CPUs which support nested virtualization also support range TLBIs.
+However, a VMM can turn this feature off by clearing ID_AA64ISAR0_EL1.TLB,
+so we test for that in kvm_supported_tlbi_ipas2_op().  The problem is that
+non-shareable range TLBIs weren't checked.
+
+	if (CRm == TLBI_CRm_IPAONS && (Op2 == 3 || Op2 == 7)
+
+The "ONS" in "TLBI_CRm_IPAONS" stands for "Outer and Non-Shareable".  The
+Op2 values are RIPAS2E1OS (3) and RIPAS2LE1OS (7) which end in "OS" and
+are outer-shareable.  Add RIPAS2E1 (2) and RIPAS2LE1 (6), which are
+non-shareable, as well.  (The inner-shareable Op2 values were tested
+earlier in the function).
+
+This probably does not have a large impact in the real world.  However,
+I need it to make my new selftest pass.
+
+Fixes: 5d476ca57d7d ("KVM: arm64: nv: Add handling of range-based TLBI operations")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/sys_regs.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: selftests: Add a couple selftests
+[PATCH 0/3] KVM: arm64: selftests: Add a couple selftests
+Author: Dan Carpenter <dan@pereq.eu>
+
+These are a couple selftests that I had promised earlier.  The
+first patch is necessary to make the first selftest pass. Together
+both tests take about 6 minutes to run on QEMU but they would
+probably be faster on real ARM hardware.
+
+Checkpatch really doesn't like these selftests but I'm willing to
+live with that.
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+Dan Carpenter (3):
+      KVM: arm64: nv: Make non-shareable range TLBIs UNDEF if not advertised
+      KVM: arm64: selftests: Test the stage-2 TLBIs by IPA of a guest hypervisor
+      KVM: arm64: selftests: Test exceptions injected with KVM_SET_VCPU_EVENTS
+
+ arch/arm64/kvm/sys_regs.c                          |   2 +-
+ tools/testing/selftests/kvm/Makefile.kvm           |   2 +
+ .../testing/selftests/kvm/arm64/nv_s2_tlbi_test.c  | 881 +++++++++++++++++++++
+ .../selftests/kvm/arm64/pending_exceptions.c       | 562 +++++++++++++
+ 4 files changed, 1446 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  vhost-scsi: reject misaligned T10 PI segments
+[PATCH 1/2] vhost-scsi: reject misaligned T10 PI segments
+Author: Paulneja <paulnejaoff@gmail.com>
+
+With VIRTIO_SCSI_F_T10_PI negotiated, the guest supplies the PI buffer
+and vhost_scsi_map_to_sgl() maps it into the protection scatterlist as
+is. The alignment check there only covers data segments.
+
+sbc_dif_generate() and sbc_dif_verify() walk that scatterlist in tuples
+of 8 bytes and assume each entry holds whole tuples, and the block layer
+integrity code does not handle a PI payload that ends in the middle of a
+tuple. A guest can pass a PI segment whose offset or length is not a
+multiple of 8 and make the host read or write past the end of a
+scatterlist entry, or spin forever in the block layer if the LUN sits on
+a disk with PI support.
+
+Reject PI segments whose offset or length is not a multiple of the tuple
+size. Valid PI, made of whole tuples at aligned addresses, is not
+affected.
+
+Found with the help of an LLM. Reproduced, and the fix tested, under
+QEMU/KVM with KASAN. Details are in the cover letter.
+
+Fixes: 95e7c4341b8e ("vhost/scsi: Enable T10 PI IOV -> SGL memory mapping")
+Cc: stable@vger.kernel.org
+Signed-off-by: Paulneja <paulnejaoff@gmail.com>
+---
+Note for stable: before 7.4, the error label in vhost_scsi_map_to_sgl()
+is named revert_iter_get_pages, so a backport needs only that rename.
+Tested that way on 7.3.8. On 6.12.y the hunk also needs its context
+adjusted by hand.
+
+ drivers/vhost/scsi.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+----------------------------------------------------------------------
+
+Exist: [PATCH v2 0/2] vhost-scsi, target: validate T10 PI scatterlists supplied by the guest
+ Skip: [PATCH 0/2] vhost-scsi, target: validate T10 PI scatterlists supplied by the guest
+On /root/mail/repo_armkvm:
+From e4eecdbd31 to a152c877af
+KVM mailing list update from e4eecdbd31 to a152c877af
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     38 kernel.org
+     13 arm.com
+      9 pereq.eu
+
+Top 15 contributors (Based on Email Body)
+
+     38  "Aneesh Kumar K.V (Arm)" <aneesh.kumar@kernel.org>
+      9  Steven Price <steven.price@arm.com>
+      9  Dan Carpenter <dan@pereq.eu>
+      4  Suzuki K Poulose <suzuki.poulose@arm.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: arm64: Reject stage-2 access flag faults for protected VMs
+[PATCH v8 01/12] KVM: arm64: Reject stage-2 access flag faults for protected VMs
+Author: Steven Price <steven.price@arm.com>
+
+Protected VMs do not use stage-2 access flags. Reject an unexpected
+access flag fault before calling handle_access_fault(), which cannot
+make the mapping young for pKVM and would otherwise report the fault as
+handled.
+
+This applies to both pKVM and CCA realms, so establish the common
+behavior before introducing realm stage-2 MMU operations.
+
+Signed-off-by: Steven Price <steven.price@arm.com>
+---
+New patch for v8
+---
+ arch/arm64/kvm/mmu.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: CCA: Prepare Realm memory management
+[PATCH v8 00/12] KVM: arm64: CCA: Prepare Realm memory management
+Author: Steven Price <steven.price@arm.com>
+
+This series adds the memory management plumbing for CCA, building on the
+basic RMM support [1]. Thanks to everyone who reviewed and tested the
+earlier versions. Because of the changes to the teardown paths I
+haven't kept the Tested-by tags and I'd appreciate it if you could double
+check everything still works.
+
+The first patch is new and rejects unexpected stage-2 access-flag faults
+for both pKVM and CCA Realms. The remaining patches introduce internal
+Realm VM state, prepare Realm stage-2 setup and teardown, and provide
+RTT mapping and invalidation helpers.  Realm memslots are restricted to
+the lower half of the IPA space because the protected and shared halves
+alias each other. The final patch connects the helpers to KVM's stage-2
+MMU operations.
+
+This is the memory management portion of the larger Realm host series.
+Realm descriptor creation, REC entry and exit, activation, and the new
+uAPI follow in the integration stack. This series alone does not enable
+Realm creation.
+
+The integration branch [2] includes Realm creation, REC entry and exit,
+and the remaining host support on top of this series. The MM branch [3]
+contains just this series.
+
+Changes since v7:
+- Split the protected-VM access-flag fault check into a preparatory patch
+  so it covers both pKVM and Realms before Realm MMU operations are added.
+- Move the DYING state transition into stage-2 teardown and unmap the
+  protected IPA half even after failed activation leaves a Realm DEAD.
+- Yield during the RTT teardown walk, and keep root RTT pages counted as
+  secondary page tables when they must remain pinned after an error.
+- Define the protected-IPA helper in the RTT teardown patch, before its
+  first use, so that intermediate patch builds.
+- Pin granules when RTT cleanup undelegation fails and RMM progress is
+  unknown. Limit runtime fault cleanup to granules actually reached by
+  delegation, and assert the stage-2 write lock is held there.
+
+Changes since v6:
+- Clarify which Realm lifecycle states are internal to KVM.
+- Account the SRO allocation to the VM. Improve private invalidation's
+  cache top-up retry and continue after an undelegation error.
+- Serialize final Realm teardown with configuration changes. Correct
+  the RTT walk at the end of a partial range, and retain references
+  to root RTT pages that may remain delegated on teardown failure.
+- Retry mapping an already delegated page instead of assuming another
+  vCPU installed its mapping. Pin remaining pages when failed
+  undelegation leaves progress unknown.
+- Warn and reject unexpected Realm access-flag faults.
+- Add Reviewed-by tags from Jonathan Cameron, Kohei Enju, Suzuki K
+  Poulose and Fuad Tabba.
+
+Changes since v5:
+- Drop the guest_memfd mmap patch altogether.
+- Move RTT teardown after the RTT mapping and invalidation helpers.
+  Private invalidation can top up its local cache after dropping
+  mmu_lock, then restart the RTT walk. Shared invalidation retains
+  atomic splits and its block-unmap fallback.
+- Move protected VM fault lock, cache, pre-fault and stage-2 debugfs
+  decisions into a separate VM flavour patch. The Realm fault and
+  stage-2 operations patches now focus on Realm-specific behaviour.
+- Add Reviewed-by tags from Suzuki K Poulose and Fuad Tabba.
+
+Changes since v4:
+- Permit private-only guest_memfd backing by dropping the arm64 memslot
+  check that previously required mmap-capable guest_memfd.
+- Restrict Realm memslots to the protected IPA half and advertise Realm
+  private-memory support in separate patches. Remove the early
+  post-creation Realm memslot change restriction; faults validate the
+  guest_memfd state when mappings are made.
+- Unmap only private mappings during Realm teardown. Drop RTT folding
+  during unmap; shared invalidation uses atomic splits and unmaps the
+  enclosing block if a split cannot be allocated.
+- Preserve completed RMI mappings on partial failure or interruption,
+  and account for partially mapped writable backing memory.
+- Skip stage-2 debugfs dumps for Realms because the host cannot read
+  their RTTs.
+
+Changes since v3:
+- Keep pKVM-specific protected VM handling in the nVHE path and move
+  stage-2 destruction dispatch before basic Realm infrastructure.
+- Derive the Realm RTT start level from VTCR, matching KVM's minimum
+  two-level stage-2 layout for narrow IPAs on 64K-page hosts.
+- Split Realm guest_memfd and userspace-backed faults into dedicated
+  paths, leaving the native fault handlers unchanged.
+- Unmap earlier shared mappings when a later RMI map call fails.
+- Clarify the early memslot validation rationale and the arm64-wide
+  effect of in-place guest_memfd conversion.
+
+Changes since v2:
+- Move RMM mode reservation and RMI availability and feature checks to
+  the integration stack.
+- Require mmap-capable guest_memfd backing for all arm64 VMs and route
+  all guest_memfd faults through gmem_abort().
+- Store the Realm Descriptor physical address from initial Realm setup,
+  and improve SRO cleanup and RTT teardown error handling.
+- Use a local MMU cache for RTT invalidation, handle failed splits, and
+  validate returned RTT levels.
+- Bound protected RMI mapping calls to the encoded range and tighten
+  RTT creation, retry, and error handling.
+- Split common stage-2 destruction dispatch into its own patch before
+  registering the Realm stage-2 MMU operations.
+
+Changes since v1:
+- Add a guest_memfd prerequisite patch that checks whether the backing
+  file supports mmap when preparing an arm64 memslot.
+- Combine the RMI availability and feature checks into one patch, and
+  move Realm vCPU feature restrictions to the integration stack.
+- Correct Realm IPA sizing and RTT teardown, including teardown before
+  activation, RTT accounting, and handling of missing or folded RTTs.
+- Rework RTT mapping to respect IPA and physical alignment, handle
+  partial RMI progress, and retry interrupted operations.
+- Preserve private mappings when a Realm guest_memfd memslot deletion is
+  rejected, and tighten Realm fault handling and stage-2 destruction.
+
+[1] https://lore.kernel.org/all/20261007073537.2454351-1-suzuki.poulose@arm.com/
+[2] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v8/integration
+[3] https://gitlab.arm.com/linux-arm/linux-cca
+    branch: cca-host-mm/v8/mm
+
+Steven Price (8):
+  KVM: arm64: Reject stage-2 access flag faults for protected VMs
+  KVM: arm64: Dispatch stage-2 destruction by VM flavor
+  KVM: arm64: CCA: Add basic infrastructure for creating a realm
+  KVM: arm64: CCA: Add Realm RTT mapping and invalidation helpers
+  KVM: arm64: CCA: Destroy RTTs
+  KVM: arm64: CCA: Advertise private memory support for Realms
+  KVM: arm64: Select protected VM behaviour by VM flavour
+  KVM: arm64: CCA: Support runtime faulting of memory
+
+Suzuki K Poulose (4):
+  KVM: arm64: CCA: Introduce Realms
+  KVM: arm64: Pass range filter to stage2_unmap_range
+  KVM: arm64: CCA: Restrict Realm memslots to the lower IPA half
+  KVM: arm64: CCA: Add Realm stage-2 MMU operations
+
+ arch/arm64/include/asm/kvm_emulate.h |  29 +
+ arch/arm64/include/asm/kvm_host.h    |  27 +-
+ arch/arm64/include/asm/kvm_mmu.h     |   4 +-
+ arch/arm64/include/asm/kvm_rmi.h     | 107 ++++
+ arch/arm64/kvm/Kconfig               |   1 +
+ arch/arm64/kvm/Makefile              |   2 +-
+ arch/arm64/kvm/arm.c                 |  13 +-
+ arch/arm64/kvm/mmu.c                 | 322 +++++++++--
+ arch/arm64/kvm/pkvm.c                |   2 +-
+ arch/arm64/kvm/psci.c                |   3 +-
+ arch/arm64/kvm/ptdump.c              |   4 +-
+ arch/arm64/kvm/rmi.c                 | 837 +++++++++++++++++++++++++++
+ drivers/firmware/arm_rmm/rmi.c       |  10 -
+ include/linux/arm-rmi-cmds.h         |   8 +
+ 14 files changed, 1308 insertions(+), 61 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: vgic: Set the GIC addresses to
+[PATCH v2 1/4] KVM: arm64: vgic: Set the GIC addresses to
+Author: Dan Carpenter <dan@pereq.eu>
+
+Currently, the vgic base addresses are only set to VGIC_ADDR_UNDEF in
+kvm_vgic_create().  So, in a VM without an in-kernel vgic the
+->vgic_cpu_base address stays at zero which is a valid address.  QEMU
+puts its flash starting at address zero.
+
+To trigger this bug, set up a GICv2 host whose GICV region isn't page
+aligned.  For example, a 64K-page host booted with ACPI.  This host will
+print this at boot:
+
+   kvm [1]: GICV region size/alignment is unsafe, using trapping (reduced performance)
+
+Then, boot a VM without a vgic such as QEMU with "kernel-irqchip=off".
+
+Here is where the second half comes into play.  The
+__vgic_v2_perform_cpuif_access() function checks:
+
+arch/arm64/kvm/hyp/vgic-v2-cpuif-proxy.c
+    49          /* If not for GICV, move on */
+    50          if (fault_ipa <  vgic->vgic_cpu_base ||
+    51              fault_ipa >= (vgic->vgic_cpu_base + KVM_VGIC_V2_CPU_SIZE))
+    52                  return 0;
+
+The ->vgic_cpu_base is zero and KVM_VGIC_V2_CPU_SIZE is 8k.  (Although
+the second page can't be accessed).  So the vgic-v2-cpuif-proxy will
+try to emulate 32-bit reads and writes to the first 4k.  These accesses
+should go to QEMU's flash but will instead go to the host's GICV.
+(Instruction fetches work so the firmware can still execute from that
+page, only reads and writes are affected.)
+
+Reading from the host's GICV is a small information leak.  It exposes
+the GICV state left by the previous VM to run on that CPU.
+
+Fix this by setting dist->vgic_dist_base and dist->vgic_cpu_base to
+VGIC_ADDR_UNDEF in kvm_vgic_early_init().  This ensures that the
+"if (fault_ipa < vgic->vgic_cpu_base)" test in
+__vgic_v2_perform_cpuif_access() returns early.
+
+Fixes: bf8feb39642b ("arm64: KVM: vgic-v2: Add GICV access from HYP")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+v2: New patch.
+
+Sashiko complained that ->vgic_cpu_base shares a union with the GICv3
+rd_regions list, but that's fine.  It's a list head and it needs to
+be initialized before it can be used.  Whether it's set to zero at the
+start or all ones, doesn't make a difference.  The INIT_LIST_HEAD()
+happens in kvm_vgic_create() for a GICv3 vgic and nothing uses it before
+that.
+---
+ arch/arm64/kvm/vgic/vgic-init.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: vgic-v2: Don't emulate GICV accesses
+[PATCH v2 0/4] KVM: arm64: vgic-v2: Don't emulate GICV accesses
+Author: Dan Carpenter <dan@pereq.eu>
+
+The vgic-v2-cpuif-proxy code was emulating a VGIC that didn't exist.
+
+In my first version, I fixed this by checking that the gicv_model was v2.
+However, the more complete fix is to set the gicv base addresses to
+VGIC_UNDEF_ADDR earlier (instead of leaving them as zero).  That way
+they aren't a valid address when we don't have a GICV.
+
+I'm still sending the original patch as patch 2, because it's the right
+thing to do, but the real fix is in patch 1.
+
+I also added two bonus fixes (patches 2 and 3) for the vgic-v2 proxy.  I
+was planning to send them later, but I realized that if I didn't send
+them now then Sashiko was going to find the bugs and complain at me.
+
+---
+Changes in v2:
+- Add new patches 1, 3 and 4.
+- Link to v1: https://patch.msgid.link/20261214-vgic-v2-proxy-v1-1-8d79c1ff3305@pereq.eu
+
+To: Marc Zyngier <maz@kernel.org>
+To: Oliver Upton <oupton@kernel.org>
+To: Fuad Tabba <fuad.tabba@linux.dev>
+To: Joey Gouly <joey.gouly@arm.com>
+To: Steffen Eiden <seiden@linux.ibm.com>
+To: Suzuki K Poulose <suzuki.poulose@arm.com>
+To: Zenghui Yu <yuzenghui@huawei.com>
+To: Catalin Marinas <catalin.marinas@arm.com>
+To: Will Deacon <will@kernel.org>
+To: Mark Rutland <mark.rutland@arm.com>
+Cc: Karthik Bhargavan <karthik@pereq.eu>
+Cc: Clément Blaudeau <clement@cryspen.com>
+Cc: linux-arm-kernel@lists.infradead.org
+Cc: kvmarm@lists.linux.dev
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+
+---
+Dan Carpenter (4):
+      KVM: arm64: vgic: Set the GIC addresses to VGIC_ADDR_UNDEF at VM creation
+      KVM: arm64: vgic-v2: Check VGIC model in __vgic_v2_perform_cpuif_access()
+      KVM: arm64: vgic-v2: Fix __is_be() for EL0 accesses
+      KVM: arm64: vgic-v2: Sign extend GICV reads done with LDRSW
+
+ arch/arm64/kvm/hyp/vgic-v2-cpuif-proxy.c | 13 +++++++++++--
+ arch/arm64/kvm/vgic/vgic-init.c          |  2 ++
+ 2 files changed, 13 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: nv: Make non-shareable range TLBIs UNDEF
+[PATCH 1/3] KVM: arm64: nv: Make non-shareable range TLBIs UNDEF
+Author: Dan Carpenter <dan@pereq.eu>
+
+CPUs which support nested virtualization also support range TLBIs.
+However, a VMM can turn this feature off by clearing ID_AA64ISAR0_EL1.TLB,
+so we test for that in kvm_supported_tlbi_ipas2_op().  The problem is that
+non-shareable range TLBIs weren't checked.
+
+	if (CRm == TLBI_CRm_IPAONS && (Op2 == 3 || Op2 == 7)
+
+The "ONS" in "TLBI_CRm_IPAONS" stands for "Outer and Non-Shareable".  The
+Op2 values are RIPAS2E1OS (3) and RIPAS2LE1OS (7) which end in "OS" and
+are outer-shareable.  Add RIPAS2E1 (2) and RIPAS2LE1 (6), which are
+non-shareable, as well.  (The inner-shareable Op2 values were tested
+earlier in the function).
+
+This probably does not have a large impact in the real world.  However,
+I need it to make my new selftest pass.
+
+Fixes: 5d476ca57d7d ("KVM: arm64: nv: Add handling of range-based TLBI operations")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/sys_regs.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: selftests: Add a couple selftests
+[PATCH 0/3] KVM: arm64: selftests: Add a couple selftests
+Author: Dan Carpenter <dan@pereq.eu>
+
+These are a couple selftests that I had promised earlier.  The
+first patch is necessary to make the first selftest pass. Together
+both tests take about 6 minutes to run on QEMU but they would
+probably be faster on real ARM hardware.
+
+Checkpatch really doesn't like these selftests but I'm willing to
+live with that.
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+Dan Carpenter (3):
+      KVM: arm64: nv: Make non-shareable range TLBIs UNDEF if not advertised
+      KVM: arm64: selftests: Test the stage-2 TLBIs by IPA of a guest hypervisor
+      KVM: arm64: selftests: Test exceptions injected with KVM_SET_VCPU_EVENTS
+
+ arch/arm64/kvm/sys_regs.c                          |   2 +-
+ tools/testing/selftests/kvm/Makefile.kvm           |   2 +
+ .../testing/selftests/kvm/arm64/nv_s2_tlbi_test.c  | 881 +++++++++++++++++++++
+ .../selftests/kvm/arm64/pending_exceptions.c       | 562 +++++++++++++
+ 4 files changed, 1446 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  MAINTAINERS: Add CoCo memory sharing and encryption entry
+[PATCH v12 01/37] MAINTAINERS: Add CoCo memory sharing and encryption entry
+Author: Aneesh Kumar K.V (Arm) <aneesh.kumar@kernel.org>
+
+include/linux/cc_platform.h and include/linux/mem_encrypt.h do not have
+a specific MAINTAINERS entry. Add a CoCo memory sharing and encryption
+entry and list both linux-coco and linux-mm for these common interfaces.
+
+The following patch introduces the CoCo shared-memory allocator and adds
+its files to this entry, keeping the related interfaces together. For
+now, use the same maintainers and reviewer as the TSM entry.
+
+Leave include/linux/set_memory.h out because most of that header covers
+page permissions and cacheability.
+
+Link: https://lore.kernel.org/r/awQgDYK2Bq0QGpNU@arm.com
+Suggested-by: Catalin Marinas <catalin.marinas@arm.com>
+Signed-off-by: Aneesh Kumar K.V (Arm) <aneesh.kumar@kernel.org>
+---
+ MAINTAINERS | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  coco: guest: Add a shared-granule allocator for host-shared memory
+[PATCH v12 00/37] coco: guest: Add a shared-granule allocator for host-shared memory
+Author: Aneesh Kumar K.V (Arm) <aneesh.kumar@kernel.org>
+
+
+Confidential-computing guests need shared-memory allocations that respect
+the host's sharing granule because the host also maps and accesses these
+buffers. When the host uses larger pages than the guest, sharing a guest
+page can leave private memory within the same host page. For example,
+only 4K of a 64K host page may have been made shared.
+
+If that buffer is exposed through guest_memfd or dma-buf and mmapped into
+host userspace, the mapping covers the whole host page. The kernel cannot
+guarantee that applications will restrict their accesses to the shared 4K
+region; they can also access the parts that remain private.
+
+On Arm, Granule Protection Checks (GPC) reject such accesses to PFNs in
+Realm physical address space. Relying on that protection alone is unsafe:
+userspace can pass an address from the private part of the mapping back
+to the kernel. If the kernel accesses it through the linear map, the
+resulting GPC fault can crash the kernel.
+
+A shared range must therefore start at a sharing-granule boundary and
+cover whole granules. The sharing granule defaults to the guest's
+PAGE_SIZE and can be overridden by the architecture to satisfy the host's
+alignment requirements. The arm64 CCA changes to discover the host's IPA
+state change alignment are not included in this series.
+
+This series provides common allocation helpers that handle sharing,
+zeroing and release, so callers do not duplicate that handling.
+The aim is to keep set_memory_encrypted() and set_memory_decrypted() within
+these helpers wherever possible. Callers that manage preallocated or
+reserved memory use checked byte-oriented transition helpers instead.
+
+alloc_cc_shared() and alloc_cc_shared_node() accept a byte count and
+return a zeroed linear-map address. They round the request to the
+sharing granule and a power-of-two number of pages, and share the entire
+allocation. Its physical base is aligned to its full size, which
+cc_shared_alloc_size() reports from compound-page metadata. Callers must
+use sleepable context; the allocator excludes high memory and movable
+pages. Allocations must remain whole and be released with
+free_cc_shared(), which restores private state before freeing them.
+Memory whose shared/private state is uncertain after a failed transition
+is deliberately leaked rather than returned to the allocator.
+
+Callers that need zeroed shared memory can end up clearing it twice:
+first through __GFP_ZERO, and again after set_memory_decrypted(), because
+the transition can change its contents. The series makes zeroing part of
+set_memory_decrypted() so callers can rely on it returning zeroed memory.
+When memory encryption is active, alloc_cc_shared() drops __GFP_ZERO
+and relies on that guarantee. This avoids clearing during allocation
+and again after sharing, and lets callers drop their extra memset().
+Without memory encryption, the allocator still requests zeroed pages.
+
+The architecture determines when that clear belongs. Some must clear
+private contents before sharing to prevent disclosure to the host. Where
+conversion can change the contents, clearing must follow a successful
+transition so the final shared mapping contains zeros.
+
+CMA allocations keep their existing allocator because pages must be
+allocated from and returned to the appropriate CMA area. The DMA
+contiguous interfaces apply the sharing-granule alignment and transition
+requirements. Their page-count interface requires whole-granule counts
+and the same count when freeing.
+
+Early SWIOTLB pools are created before the buddy allocator is available,
+so they continue to use memblock. Restricted DMA pools use existing
+reserved memory. These paths enforce sharing-granule alignment and use
+explicit transition helpers.
+
+Hyper-V callers still use set_memory_encrypted() and set_memory_decrypted()
+directly. I have deferred their conversion because they are not on the
+arm64 CCA paths I am testing.
+
+Notes:
+* Codex assisted with implementation, review and series organization.
+
+Changes from v11:
+https://patch.msgid.link/20261202095446.2029567-1-aneesh.kumar@kernel.org
+* Use the common allocator for shared buddy allocations in DMA-direct,
+  atomic DMA pools, and late and dynamic SWIOTLB pools.
+* Use DMA attributes for shared CMA allocation and matching release helpers.
+* Convert Hyper-V VMBus chunks, TDX quote buffers, KVM clock and PTP
+  buffers, and SEV certificate buffers to the common shared allocator.
+* Preserve nonzeroing behavior for SEV guest request buffers, SME kexec
+  pages, the real-mode trampoline and KVM PAE roots by using
+  set_memory_decrypted_nozero().
+* Remove redundant clearing of SWIOTLB pools whose shared-memory
+  transitions already supply zeroed memory.
+
+Changes from v10:
+https://patch.msgid.link/20261116091137.94252-1-aneesh.kumar@kernel.org
+* Replace page/size descriptors with byte-based alloc_cc_shared_node() and
+  alloc_cc_shared(), returning a linear-map address. Recover the full size
+  from compound metadata in cc_shared_alloc_size() and free_cc_shared().
+* Share and zero the entire allocation. Document physical alignment and
+  low-memory/nonmovable requirements, including without memory encryption.
+* Replace layout structures with cc_shared_round_size() for callers that
+  manage their own memory.
+* Require a sleepable allocation context regardless of memory encryption.
+* Split architecture zeroing changes and caller cleanups into separate
+  patches. Separate SWIOTLB alignment from transition-helper conversion.
+* Add a dedicated MAINTAINERS entry for CoCo memory sharing and
+  encryption, including the common interfaces and allocator.
+
+Changes from v9:
+https://lore.kernel.org/all/20261104164555.3555725-1-aneesh.kumar@kernel.org
+* Leak allocations after failed sharing in the common allocator and SWIOTLB.
+* Move x86 zeroing from the AMD, TDX and Hyper-V vTOM callbacks to
+  set_memory_decrypted(), after a successful transition
+* Add set_memory_decrypted_nozero() for VGA mappings, which must change
+  memory attributes without clearing device memory.
+* Zero memory even when encryption is inactive in the generic, arm64 and
+  pSeries implementations of set_memory_decrypted().
+* Move pSeries zeroing after sharing. Document why pKVM and s390 must clear
+  private contents before sharing
+* Drop the GIC ITS VPE L1 preallocation patch from this series.
+  This issue predates the series and will be addressed separately.
+* Add mm/cc_shared.c and include/linux/cc_shared.h to the TSM MAINTAINERS
+  entry.
+
+Changes from v8:
+https://lore.kernel.org/all/20260924100529.1398790-1-aneesh.kumar@kernel.org
+* Rebase onto the 7.4-rc1
+* Move TDX and AMD (including SEV-SNP) zeroing to their finish callbacks
+  so private-to-shared transitions clear the final shared mapping.
+* Clear __GFP_MOVABLE for shared allocations, which cannot be migrated.
+* Resolve NUMA_NO_NODE in the common ITS allocation helper to preserve
+  placement for all ITS callers.
+* Stop SWIOTLB allocation retries when the reduced pool would fall below
+  the shared granule size, avoiding an allocation retry loop.
+
+Changes from v7:
+https://lore.kernel.org/all/20260921144847.501151-1-aneesh.kumar@kernel.org
+* Add the following new patches:
+  * "irqchip/gic-v3-its: Preallocate VPE L1 tables"
+  * "mm: Assert CoCo shared allocations may sleep"
+  * "mm: Zero memory during shared memory transitions"
+* Drop the arm64 RHI and shared granule size patches so that the series can
+  be rebased on top of upstream to enable Shashiko review.
+
+Changes from v6:
+https://lore.kernel.org/all/20260904103452.1197239-1-aneesh.kumar@kernel.org
+* Add a common allocator and geometry/transition helpers for CoCo host-shared
+  memory.
+* Convert GIC ITS, dma-direct, atomic DMA pools, and the dma-buf
+  system_cc_shared heap to the common allocator.
+* Limit dma-buf scatterlist entries to the requested buffer size so allocation
+  padding is not exposed to importers.
+
+Changes from v5:
+https://lore.kernel.org/all/20260706060432.1375570-1-aneesh.kumar@kernel.org
+* Rebased to latest kernel
+* Drop patch arm64: realm: Move Realm memory encryption ops to RSI code
+
+Changes from v4:
+https://lore.kernel.org/all/20260427063108.909019-1-aneesh.kumar@kernel.org
+* Rename the helpers to use CoCo terminology
+  (mem_cc_shared_granule_size() / mem_cc_align_to_shared_granule() instead of
+  mem_decrypt_granule_size() / mem_decrypt_align()).
+* Use __DMA_ATTR_ALLOC_CC_SHARED to pass CoCo shared allocation requirements
+  down to CMA-based allocation helpers.
+* Add validation for restricted DMA pools to reject pools that are not aligned
+  to the shared granule size.
+* Add dma-buf system heap handling for cc-shared buffers.
+* Split the previous combined DMA/SWIOTLB/ITS change into smaller subsystem
+  patches covering ITS, DMA direct, SWIOTLB, restricted DMA pools, dma-buf
+  system heap, and arm64 Realm support.
+* Rework arm64 Realm support by moving Realm memory encryption ops into RSI
+  code and exposing the CCA shared granule size through arm64_mem_crypt_ops.
+
+Changes from v3:
+https://lore.kernel.org/all/20260309102625.2315725-1-aneesh.kumar@kernel.org
+* Fix build error reported by kernel test robot <lkp@intel.com>
+
+Changes from v2:
+https://lore.kernel.org/all/20251221160920.297689-1-aneesh.kumar@kernel.org
+* Rebase to latest kernel
+* Consider swiotlb always decrypted and don't align when allocating from swiotlb.
+
+Changes from v1:
+* Rename the helper to mem_encrypt_align
+* Improve the commit message
+* Handle DMA allocations from contiguous memory
+* Handle DMA allocations from the pool
+* swiotlb is still considered unencrypted. Support for an encrypted swiotlb pool
+  is left as TODO and is independent of this series.
+
+Cc: Andrew Morton <akpm@linux-foundation.org>
+Cc: Catalin Marinas <catalin.marinas@arm.com>
+Cc: "Christian König" <christian.koenig@amd.com>
+Cc: Jason Gunthorpe <jgg@ziepe.ca>
+Cc: Joerg Roedel (AMD) <joro@8bytes.org>
+Cc: Marc Zyngier <maz@kernel.org>
+Cc: Marek Szyprowski <m.szyprowski@samsung.com>
+Cc: Robin Murphy <robin.murphy@arm.com>
+Cc: Steven Price <steven.price@arm.com>
+Cc: Sumit Semwal <sumit.semwal@linaro.org>
+Cc: Suzuki K Poulose <suzuki.poulose@arm.com>
+Cc: Will Deacon <will@kernel.org>
+Cc: "T.J. Mercier" <tjmercier@google.com>
+Cc: Madhavan Srinivasan <maddy@linux.ibm.com>
+Cc: Heiko Carstens <hca@linux.ibm.com>
+Cc: Christian Borntraeger <borntraeger@linux.ibm.com>
+Cc: Sven Schnelle <svens@linux.ibm.com>
+Cc: Dave Hansen <dave.hansen@linux.intel.com>
+Cc: Kiryl Shutsemau <kas@kernel.org>
+Cc: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Cc: Paolo Bonzini <pbonzini@redhat.com>
+Cc: Thomas Gleixner <tglx@kernel.org>
+Cc: Ingo Molnar <mingo@redhat.com>
+Cc: Borislav Petkov <bp@alien8.de>
+Cc: Haiyang Zhang <haiyangz@microsoft.com>
+Cc: Wei Liu <wei.liu@kernel.org>
+Cc: Dexuan Cui <decui@microsoft.com>
+Cc: Andy Lutomirski <luto@kernel.org>
+Cc: Peter Zijlstra <peterz@infradead.org>
+Cc: Alexander Gordeev <agordeev@linux.ibm.com>
+Cc: Gerald Schaefer <gerald.schaefer@linux.ibm.com>
+Cc: Vasily Gorbik <gor@linux.ibm.com>
+Cc: x86@kernel.org
+Cc: dri-devel@lists.freedesktop.org
+Cc: iommu@lists.linux.dev
+Cc: linaro-mm-sig@lists.linaro.org
+Cc: linux-arm-kernel@lists.infradead.org
+Cc: linux-media@vger.kernel.org
+Cc: linux-mm@kvack.org
+Cc: kvmarm@lists.linux.dev
+Cc: patches@lists.linux.dev
+
+Aneesh Kumar K.V (Arm) (37):
+  MAINTAINERS: Add CoCo memory sharing and encryption entry
+  mm: Add an allocator for CoCo shared memory
+  x86/mm: Use the non-zeroing decryption helper for VGA mappings
+  s390/mm: Clear memory before making it shared
+  powerpc/pseries: Clear memory after making it shared
+  arm64: Zero memory during private-to-shared transitions
+  x86: Preserve nonzeroing behavior for SME mappings
+  x86/sev: Preserve nonzeroing behavior for guest request buffers
+  x86/mm: Clear memory after successful decryption transitions
+  mm: Document zeroing by set_memory_decrypted() and update the fallback
+  drivers: hv: Remove redundant clearing after decryption
+  dma-direct: Avoid redundant clearing of shared allocations
+  mm: Avoid zeroing CoCo shared allocations twice
+  drivers: hv: Allocate shared VMBus chunks with alloc_cc_shared_node
+  virt: tdx-guest: Allocate quote buffer with alloc_cc_shared
+  x86/kvmclock: Allocate clock memory with alloc_cc_shared
+  ptp: kvm: Allocate clock pairing buffer with alloc_cc_shared
+  virt: sev-guest: Allocate certificate buffer with alloc_cc_shared
+  irqchip/gic-v3-its: Resolve the default NUMA node explicitly
+  irqchip/gic-v3-its: Allocate shared tables using CoCo shared memory allocator
+  dma-contiguous: Prepare allocation and free interfaces for shared memory
+  dma-contiguous: Enforce shared-granule alignment and page counts
+  dma-contiguous: Support allocations without a device
+  dma-contiguous: Allocate shared CMA memory based on DMA attributes
+  dma-pool: Use CoCo shared allocation helpers for atomic pools
+  dma-direct: Add __dma_direct_free_pages()
+  dma-contiguous: Identify shared CMA allocations before release
+  dma-direct: Use CoCo shared allocation and release
+  swiotlb: Use the shared allocator for dynamic pools
+  swiotlb: Use the shared allocator for the late default pool
+  swiotlb: Align early pools to the CoCo sharing granule
+  swiotlb: Use CoCo transition helpers for early pools
+  swiotlb: Avoid redundant clearing of shared pools
+  swiotlb: Reject misaligned restricted DMA pools for CoCo guests
+  dma-buf: system_heap: Limit scatterlist entries to the buffer size
+  dma-buf: system_heap: Allocate shared buffers using CoCo shared memory allocator
+  swiotlb: Make rounded early pool capacity allocatable
+
+ MAINTAINERS                                   |  13 +
+ arch/arm/mm/dma-mapping.c                     |   5 +-
+ arch/arm64/mm/mem_encrypt.c                   |   8 +-
+ arch/powerpc/platforms/pseries/svm.c          |  13 +-
+ arch/s390/mm/init.c                           |   7 +
+ arch/x86/coco/sev/core.c                      |   3 +-
+ arch/x86/hyperv/hv_init.c                     |   1 -
+ arch/x86/include/asm/set_memory.h             |   1 +
+ arch/x86/include/asm/vga.h                    |   4 +-
+ arch/x86/kernel/kvmclock.c                    |  32 +--
+ arch/x86/kernel/machine_kexec_64.c            |   2 +-
+ arch/x86/kvm/mmu/mmu.c                        |   2 +-
+ arch/x86/mm/pat/set_memory.c                  |  19 +-
+ arch/x86/realmode/init.c                      |   3 +-
+ drivers/dma-buf/heaps/system_heap.c           | 117 ++++-----
+ drivers/firmware/arm_rmm/rsi.c                |   9 +
+ drivers/hv/channel.c                          |  44 +---
+ drivers/hv/connection.c                       |   7 -
+ drivers/hv/hv.c                               |  10 +-
+ drivers/hv/hv_common.c                        |   2 -
+ drivers/iommu/dma-iommu.c                     |   6 +-
+ drivers/irqchip/irq-gic-v3-its.c              | 144 +++++-----
+ drivers/ptp/ptp_kvm_x86.c                     |  23 +-
+ drivers/virt/coco/pkvm-guest/arm-pkvm-guest.c |  11 +
+ drivers/virt/coco/sev-guest/sev-guest.c       |  25 +-
+ drivers/virt/coco/tdx-guest/tdx-guest.c       |  29 +--
+ include/linux/cc_shared.h                     |  25 ++
+ include/linux/cma.h                           |   2 +
+ include/linux/dma-map-ops.h                   |  21 +-
+ include/linux/set_memory.h                    |   8 +-
+ kernel/dma/contiguous.c                       | 243 ++++++++++++++---
+ kernel/dma/direct.c                           | 149 +++++------
+ kernel/dma/ops_helpers.c                      |   6 +-
+ kernel/dma/pool.c                             |  85 +++---
+ kernel/dma/swiotlb.c                          | 232 +++++++++++------
+ kernel/kexec_file.c                           |   3 +-
+ mm/Makefile                                   |   1 +
+ mm/cc_shared.c                                | 245 ++++++++++++++++++
+ mm/cma.c                                      |  17 ++
+ 39 files changed, 1020 insertions(+), 557 deletions(-)
+
+----------------------------------------------------------------------
+
