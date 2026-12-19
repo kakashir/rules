@@ -1,0 +1,3798 @@
+
+On /root/mail/repo:
+From 69a1cffa52 to 8747effa2e
+KVM mailing list update from 69a1cffa52 to 8747effa2e
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     17 arm.com
+     12 intel.com
+     10 linux.dev
+     10 bootlin.com
+      7 redhat.com
+      7 kernel.org
+      6 pereq.eu
+      4 ahmedabdelfattah.dev
+      3 nvidia.com
+      2 gmail.com
+      1 qq.com
+      1 mips.com
+      1 google.com
+      1 163.com
+
+Top 15 contributors (Based on Email Body)
+
+     15  Sascha Bischoff <sascha.bischoff@arm.com>
+     12  Chao Gao <chao.gao@intel.com>
+     10  =?utf-8?q?Th=C3=A9o_Lebrun?= <theo.lebrun@bootlin.com>
+     10  =?UTF-8?q?Cl=C3=A9ment=20L=C3=A9ger?= <clement.leger@linux.dev>
+      7  Paolo Bonzini <pbonzini@redhat.com>
+      6  Dan Carpenter <dan@pereq.eu>
+      5  Marc Zyngier <maz@kernel.org>
+      4  Ahmed Abdelfattah <me@ahmedabdelfattah.dev>
+      3  Simon Song <xinmengs@nvidia.com>
+      2  Jia He <justin.he@arm.com>
+      1  Zheng Shuhao <viennaoffh@gmail.com>
+      1  Ryan Afranji <afranji@google.com>
+      1  Paul Burton <paul.burton@mips.com>
+      1  Jinyu Tang <tjytimi@163.com>
+      1  Hang Nan <nanx95726@gmail.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+[PATCH] KVM: x86: Don't accept ExtINT for protected APICs
+Author: Ryan Afranji <afranji@google.com>
+
+Never accept PIC interrupts, i.e. ExtINT, for a vCPU with a protected
+APIC, regardless of how the guest has programmed LVT0.  KVM can't inject
+an ExtINT into a TDX vCPU, currently the only user of protected APICs, as
+KVM can't directly inject events into a TD, e.g. vt_inject_irq() is a nop
+for TDX.
+
+Because kvm_apic_accept_pic_intr() looks only at LVT0, KVM claims it can
+deliver ExtINT to any TDX vCPU whose guest has configured LVT0 as unmasked
+ExtINT, e.g. as is typical for the BSP.  For such a vCPU, KVM sets
+ready_for_interrupt_injection, exits to userspace with
+KVM_EXIT_IRQ_WINDOW_OPEN if userspace requested an IRQ window, and consumes
+the vector provided via KVM_INTERRUPT.  kvm_check_and_inject_events() then
+calls kvm_queue_interrupt(), which sets vcpu->arch.interrupt.injected, and
+vt_inject_irq(), which silently does nothing.
+
+Nothing in the TDX code ever clears interrupt.injected, e.g.
+vt_cancel_injection() is a nop for TDX, and so
+kvm_event_needs_reinjection() is true from then on.  As a result, every
+subsequent NMI takes the -EBUSY path in kvm_check_and_inject_events(),
+which requests an immediate exit and trips the WARN_ON_ONCE(run_flags) in
+tdx_vcpu_run(), and the NMI is never injected into the guest.
+
+Rejecting ExtINT in kvm_apic_accept_pic_intr() covers all of the above as
+every ExtINT decision in KVM funnels through that helper:
+kvm_cpu_has_extint() returns 0 for a PIC interrupt, so KVM never queues an
+ExtINT, and kvm_cpu_accept_dm_intr() returns 0, so KVM never sets
+ready_for_interrupt_injection and never exits with
+KVM_EXIT_IRQ_WINDOW_OPEN.
+
+Note, KVM_INTERRUPT still succeeds and stashes the vector in
+pending_external_vector, but the vector is only ever consumed via
+kvm_cpu_get_extint(), which is guarded by kvm_cpu_has_extint(), i.e. the
+vector is never queued for injection and so NMIs are injected normally.
+
+There is no change in guest-visible behavior, as TDX guests have never
+received ExtINT; vt_inject_irq() has always dropped them.
+
+To reproduce the bug, have a TDX guest software-enable its local APIC and
+program LVT0 as unmasked ExtINT, then have userspace issue KVM_INTERRUPT,
+KVM_RUN, KVM_NMI, and KVM_RUN on that vCPU.  The second KVM_RUN hits the
+WARN in tdx_vcpu_run(), and the NMI is never delivered to the guest.
+
+Fixes: 24c12911160e ("KVM: TDX: Implement non-NMI interrupt injection")
+Signed-off-by: Ryan Afranji <afranji@google.com>
+---
+Testing: on a TDX-capable Intel host (TDX module 1.5.36), using a TDX
+selftest (not included here) in which the guest programs LVT0 as unmasked
+ExtINT and the host requests an IRQ window, then issues KVM_INTERRUPT
+followed by KVM_NMI.
+
+Without this patch, KVM sets ready_for_interrupt_injection and opens an IRQ
+window, interrupt.injected is stuck at 1 after KVM_INTERRUPT, the NMI is
+never delivered, and the WARN in tdx_vcpu_run() fires.  With this patch,
+none of that happens, the NMI is delivered exactly once, and there are no
+WARNs.
+
+Also run, both with and without this patch:
+
+ - KVM selftests: with this patch, 90 pass, 25 skip (SVM/SEV, SMM, Xen,
+   forced emulation, etc. not available in my setup), 0 fail.  Without
+   this patch the results are identical, except that the TDX test
+   described above fails.
+
+ - KVM-unit-tests (x86_64, QEMU with a split irqchip): 70 pass, 17 skip
+   (SVM, forced emulation, PMU, 32-bit, and tests that need non-default
+   module params), 1 fail, with identical results with and without this
+   patch.  The failure is hyperv_connections ("receive pending message:
+   0/2"), which fails only when QEMU uses a split irqchip; it passes with
+   kernel-irqchip=on and with QEMU's default.
+
+Tool use: the fix and changelog were drafted with the help of an LLM coding
+assistant.
+
+ arch/x86/kvm/lapic.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 3/3] KVM: x86: Document that MSR_IA32_TSC_DEADLINE can't
+Author: Ahmed Abdelfattah via B4 Relay <devnull+me.ahmedabdelfattah.dev@kernel.org>
+
+
+If the local APIC is emulated in-kernel and TSC deadline mode is
+advertised to the guest, KVM handles guest writes to
+MSR_IA32_TSC_DEADLINE in the WRMSR fastpath without consulting the
+userspace MSR filter, so a filter that denies writes to the MSR is
+honored only when the write takes the full WRMSR path, e.g. when it
+comes from L2 or is emulated.
+
+Rather than add a filter lookup to the fastpath, document that filtering
+MSR_IA32_TSC_DEADLINE is unsupported in that configuration, next to the
+existing note for x2APIC MSRs.  The timer is emulated by KVM there, and
+userspace that doesn't want the guest to use it can leave TSC deadline
+mode out of the guest's CPUID.
+
+Suggested-by: Sean Christopherson <seanjc@google.com>
+Link: https://lore.kernel.org/all/ayPosHeWqK0erOzy@seanjc-mac.roam.internal
+Signed-off-by: Ahmed Abdelfattah <me@ahmedabdelfattah.dev>
+---
+ Documentation/virt/kvm/api.rst | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v3 0/3] KVM: x86: Define when MSR_IA32_TSC_DEADLINE can be
+Author: Ahmed Abdelfattah via B4 Relay <devnull+me.ahmedabdelfattah.dev@kernel.org>
+
+KVM handles guest writes to MSR_IA32_TSC_DEADLINE in the WRMSR fastpath,
+which doesn't consult the userspace MSR filter, so a filter that denies
+writes to the MSR is ignored.
+
+Per Sean's feedback on v1 [1], don't check the filter in the fastpath,
+and instead document that the MSR can't be filtered if the local APIC is
+in-kernel and TSC deadline mode is advertised to the guest (patch 3,
+the patch from v2).
+
+Sashiko pointed out [2] that the fastpath ignores the filter outside of
+that configuration as well, where KVM drops the write: with a userspace
+local APIC, and when TSC deadline mode isn't advertised.  Patch 1 is
+Sean's fix for the former [3], with the comment touched up, and patch 2
+handles the latter.
+
+Sean, patch 2 is the one thing here that you didn't ask for.  If you'd
+rather not check guest CPUID in the fastpath, the alternative is to drop
+it along with the "TSC deadline mode is advertised" condition in patch 3.
+
+Tested on an Intel Core i7-7700HQ (Kaby Lake, no APICv), with the
+patched kernel running in a KVM guest and the tests running inside it,
+i.e. with KVM on nested VMX.  A throwaway selftest that denies writes to
+MSR_IA32_TSC_DEADLINE, with and without KVM_MSR_EXIT_REASON_FILTER, and
+has the guest write the MSR, shows whether the filter is honored:
+
+  local APIC   TSC deadline      base   patch 1   patches 1+2
+  userspace    not advertised    no     yes       yes
+  userspace    advertised        no     yes       yes
+  in-kernel    not advertised    no     no        yes
+  in-kernel    advertised        no     no        no
+
+I left the test out, as the selftests library always creates an
+in-kernel irqchip for x86 VMs.  I can add a way around that and send the
+test if you want it.
+
+The x86 KVM selftests, built from kvm-x86/next, and kvm-unit-tests (with
+kvm.force_emulation_prefix=1) give the same results with and without the
+series.  On this setup, vmx_preemption_timer_test and kvm-unit-tests'
+vmx fail intermittently and vmx_vmcs_shadow_test times out, with and
+without the series.  Also built with KVM_INTEL=m, KVM_AMD=m and
+KVM_WERROR=y, plus KVM_SMM, KVM_XEN and KVM_HYPERV.  Not tested on AMD,
+but the fastpath is common code.
+
+[1] https://lore.kernel.org/all/ayPosHeWqK0erOzy@seanjc-mac.roam.internal
+[2] https://lore.kernel.org/all/sashiko-outbox-277968@kernel.org
+[3] https://lore.kernel.org/all/ayVQ5YckJPW_ubAT@seanjc-mac.roam.internal
+
+---
+Changes in v3:
+- Bail from the WRMSR fastpath if the local APIC isn't in-kernel (new
+  patch 1, from Sean). [Sashiko]
+- Handle TSC deadline writes in the fastpath only if TSC deadline mode
+  is advertised to the guest (new patch 2). [Sashiko]
+- Adjust the changelog of the documentation patch to the above.
+- Link to v2: https://patch.msgid.link/20261218-kvm-msr-filter-fastpath-v2-1-c57d1ac0b7d1@ahmedabdelfattah.dev
+
+Changes in v2:
+- Drop the fastpath change and its selftest, and document the
+  restriction instead, as suggested by Sean.
+- Link to v1: https://patch.msgid.link/20261217-kvm-msr-filter-fastpath-v1-0-0b71a18a249b@ahmedabdelfattah.dev
+
+---
+Ahmed Abdelfattah (3):
+      KVM: x86: Bail from the WRMSR fastpath if the local APIC isn't in-kernel
+      KVM: x86: Handle TSC deadline writes in the fastpath only if advertised
+      KVM: x86: Document that MSR_IA32_TSC_DEADLINE can't always be filtered
+
+ Documentation/virt/kvm/api.rst | 4 ++++
+ arch/x86/kvm/msrs.c            | 9 ++++++++-
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 2/3] KVM: x86: Handle TSC deadline writes in the
+Author: Ahmed Abdelfattah via B4 Relay <devnull+me.ahmedabdelfattah.dev@kernel.org>
+
+
+Bail from the WRMSR fastpath on a write to MSR_IA32_TSC_DEADLINE if TSC
+deadline mode isn't advertised to the guest.  KVM allows the local APIC
+timer to be in TSC deadline mode only if the mode is advertised, and
+kvm_set_lapic_tscdeadline_msr() drops the write in any other mode, so
+there is nothing for the fastpath to speed up.
+
+The fastpath doesn't consult the userspace MSR filter, whereas the full
+WRMSR path does.  A filter that denies writes to MSR_IA32_TSC_DEADLINE,
+e.g. so that the guest gets a #GP for an MSR that isn't advertised to
+it, is thus ignored for a write that is handled in the fastpath.
+
+Fixes: 1a155254ff93 ("KVM: x86: Introduce MSR filtering")
+Reported-by: Sashiko Bot <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-277968@kernel.org
+Signed-off-by: Ahmed Abdelfattah <me@ahmedabdelfattah.dev>
+---
+ arch/x86/kvm/msrs.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v3 1/3] KVM: x86: Bail from the WRMSR fastpath if the local
+Author: Ahmed Abdelfattah via B4 Relay <devnull+me.ahmedabdelfattah.dev@kernel.org>
+
+
+Bail from the WRMSR fastpath if the local APIC isn't emulated in-kernel,
+as there is nothing for the fastpath to do without one: both MSRs that
+it handles, the x2APIC ICR and MSR_IA32_TSC_DEADLINE, belong to the
+local APIC.  Today only the x2APIC ICR case checks for an in-kernel
+local APIC.
+
+Without one, kvm_set_lapic_tscdeadline_msr() drops the write to
+MSR_IA32_TSC_DEADLINE, but the fastpath still skips the instruction
+without consulting the userspace MSR filter.  A filter that denies
+writes to the MSR is thus ignored: the guest doesn't get a #GP, and a
+VMM that emulates the local APIC in userspace can't intercept the write
+to emulate the TSC deadline timer.
+
+Fixes: 1a155254ff93 ("KVM: x86: Introduce MSR filtering")
+Reported-by: Sashiko Bot <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-277968@kernel.org
+Suggested-by: Sean Christopherson <seanjc@google.com>
+Signed-off-by: Ahmed Abdelfattah <me@ahmedabdelfattah.dev>
+---
+ arch/x86/kvm/msrs.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 10/21] MIPS: traps: enable interrupts before sending SIGBUS
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+do_be() runs with interrupts disabled and ends by sending a SIGBUS
+signal to userspace if the bus error came from User Mode.
+
+Sending a signal on PREEMPT_RT systems must be done with interrupts
+enabled because of sighand->siglock; re-enable them just before the
+force_sig(SIGBUS) call. Notice this is already done by do_fpe() and
+do_msa_fpe().
+
+local_irq_enable() is put before die_if_kernel() to shrink the
+irqs-off section a tiny bit.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/kernel/traps.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+----------------------------------------------------------------------
+
+[PATCH 09/21] MIPS: Loongson2EF: lemote-2f: make the EC locks raw
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+index_access_lock and port_access_lock serialise accesses to the
+KB3310B embedded controller, acquired from ec_{read,write}() and
+ec_query_seq(). They get called from wakeup_loongson() which runs
+with irqs off while system is off.
+
+On PREEMPT_RT kernels, a sleeping spinlock_t is not the right lock:
+switch to using raw spinlocks.
+
+Note one critical section is not negligible: ec_query_seq() can spin for
+up to 2048 ms on timeout. This is fine: it can only occur during
+system-wide suspend or at restart, on a single-CPU platform.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/loongson2ef/lemote-2f/ec_kb3310b.c | 16 ++++++++--------
+ 1 file changed, 8 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 08/21] MIPS: lantiq: irq: make ltq_eiu_lock a raw spinlock
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+ltq_eiu_lock protects a register in ltq_eiu_settype(), the
+irq_chip::irq_set_type() callback, called with irqs off.
+
+On PREEMPT_RT kernels, a sleeping spinlock_t is not the right lock:
+switch to using a raw spinlock. The critical section is a single
+register read-modify-write.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/lantiq/irq.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 07/21] MIPS: lantiq: irq: fix irq_set_handler API misuse
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+Fix two bugs (with one stone):
+
+ - irq_desc is held but calling irq_set_handler() grabs it again, so we
+   risk a deadlock if both numbers are the same.
+
+   Fix by replacing irq_set_handler() by irq_set_handler_locked().
+
+ - ltq_eiu_settype() calls irq_set_handler() with a hw irq number, while
+   it expects a Linux irq number. If they differ, the handler of
+   another irq is changed.
+
+   Again using irq_set_handler_locked() helps us here because it takes
+   the struct irq_data pointer.
+
+This bug has *not* been reproduced. Being a good citizen here and fixing
+it while we touch IRQ and locking code in arch/mips/.
+
+Fixes: 26365625947f ("MIPS: lantiq: rework external irq code")
+Cc: <stable+noautosel@kernel.org> # no one ever noticed
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/lantiq/irq.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 06/21] MIPS: BCM63XX: make the interrupt controller locks
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+ipic_lock and epic_lock protect the internal and external interrupt
+controller registers, shared between the low-level interrupt dispatch
+code, in hard interrupt context, and the irq_chip callbacks, called
+with irqs off.
+
+On PREEMPT_RT kernels, a sleeping spinlock_t is not the right lock:
+switch to using raw spinlocks. Critical sections are tiny: they access
+a few registers.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/bcm63xx/irq.c | 32 ++++++++++++++++----------------
+ 1 file changed, 16 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 05/21] MIPS: BMIPS: make ipi_lock a raw spinlock
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+ipi_lock serialises IPI sending and acknowledgment on BMIPS43xx, shared
+between:
+ - bmips43xx_send_ipi_single(), potentially called with irqs off,
+ - bmips43xx_ipi_interrupt(), in hard interrupt context.
+
+On PREEMPT_RT kernels, a sleeping spinlock_t is not the right lock:
+switch to using a raw spinlock. Critical sections are tiny, they touch
+a CP0 register and a per-CPU mask.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/kernel/smp-bmips.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 04/21] MIPS: perf: convert pmuint_rwlock to a raw spinlock
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+pmuint_rwlock is shared between the PMU interrupt handler, a reader in
+hard interrupt context (IRQF_NO_THREAD, or the timer interrupt through
+perf_irq), and the pmu_disable() callback, a writer called by the perf
+core with interrupts disabled.
+
+On PREEMPT_RT kernels, a sleeping rwlock_t is not the right lock and
+there is no raw rwlock: switch to using a raw spinlock, renamed to
+pmuint_lock.
+
+With that change, readers now fight with one another.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/kernel/perf_event_mipsxx.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 03/21] MIPS: sysrq: make show_lock a raw spinlock
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+show_lock serialises the TLB dumps of sysrq_tlbdump_single(), which
+runs on the other CPUs through smp_call_function(), in hard interrupt
+context.
+
+On PREEMPT_RT kernels, a sleeping spinlock_t is not the right lock:
+switch to using a raw spinlock.
+
+The critical section can be considered long. I don't see any easy
+solution avoiding the raw spinlock. Also note this is a debugging
+feature only used by kernel developers.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/kernel/sysrq.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 02/21] MIPS: module: make dbe_lock a raw spinlock
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+dbe_lock protects dbe_list, shared between module_finalize(),
+module_arch_cleanup() and do_be(), the bus error exception handler.
+
+On PREEMPT_RT kernels, a sleeping spinlock_t is not the right lock:
+switch to using a raw spinlock. Critical sections are short loops over
+the dbe_list linked list.
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/kernel/module.c | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 01/21] mips: {cm,cpc}: Make cm_core_lock, cpc_core_lock raw
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+
+cm_core_lock and cpc_core_lock are used to protect access to a CPU's
+core-other/redirect CM and CPC register blocks. Since each CPU sees
+its own copy of this block, we need to ensure that critical sections
+holding a cm_core_lock run on one CPU - ie. we need to disable
+preemption.
+
+Use raw_spinlock_t to implement cm_core_lock and cpc_core_lock in
+order to provide the guarantees we need on PREEMPT_RT systems.
+
+Signed-off-by: Paul Burton <paul.burton@mips.com>
+[added CPC part]
+Reviewed-by: Sebastian Andrzej Siewior <bigeasy@linutronix.de>
+Signed-off-by: Vladimir Kondratiev <vladimir.kondratiev@mobileye.com>
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+ arch/mips/kernel/mips-cm.c  | 20 ++++++++++----------
+ arch/mips/kernel/mips-cpc.c | 12 ++++++------
+ 2 files changed, 16 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 00/21] MIPS: add PREEMPT_RT support
+Author: Théo Lebrun <theo.lebrun@bootlin.com>
+
+Hello all,
+
+Working PREEMPT_RT support has been tested on Mobileye EyeQ5 and EyeQ6H.
+They have clocked a few hours~days each, running part time with runtime
+checks (to detect bugs) and part time without (to measure latency).
+
+Cyclictest worst latency numbers are good, going from 12ms to 115µs
+worst case on EyeQ5. EyeQ6H goes from 35ms to 190µs. System workload
+was a mix of idle / hackbench / mbw / iperf3 both ways.
+
+   # cyclictest -m -S -p90 -i200 -h400 -q -D600
+
+Please note that a good chunk of this series is not strictly required
+for *my usecase*. The goal was to make a read-through arch/mips/ and
+fix glaring issues. Hopefully others can test and report back; I can
+give pointers to anyone unfamiliar if needed.
+
+Below is a list of patches. A star means it is code I can run on my
+targets. The rest is all theoretical (because platform-specific code).
+
+   # Raw spinlocks
+   mips: {cm,cpc}: Make cm_core_lock, cpc_core_lock raw spinlocks    *
+   MIPS: module: make dbe_lock a raw spinlock                        *
+   MIPS: sysrq: make show_lock a raw spinlock                        *
+   MIPS: perf: convert pmuint_rwlock to a raw spinlock
+   MIPS: BMIPS: make ipi_lock a raw spinlock
+   MIPS: BCM63XX: make the interrupt controller locks raw spinlocks
+   MIPS: lantiq: irq: fix irq_set_handler API misuse
+   MIPS: lantiq: irq: make ltq_eiu_lock a raw spinlock
+   MIPS: Loongson2EF: lemote-2f: make the EC locks raw spinlocks
+
+   # Atomic context fixes
+   MIPS: traps: enable interrupts before sending SIGBUS on bus error  *
+   MIPS: mm: tlb-r4k: do not allocate memory for TLB uniquification
+   MIPS: SGI-IP28: drop the uninitialised spinlock in prom_cleanup()
+
+   # IRQ threading fixes
+   MIPS: Octeon: mark the PCI MSI demultiplexing interrupts IRQF_NO_THREAD
+   MIPS: SNI: fix the ISA cascade interrupts with forced threading
+   MIPS: TXx9: fix the i8259 cascade interrupt with forced threading
+   MIPS: SGI-IP22: mark the EISA cascade interrupt IRQF_NO_THREAD
+
+   # KVM
+   MIPS: KVM: free GPA page tables with free_page()
+   MIPS: KVM: make the CP0_Count hrtimer expire in hard interrupt context
+   MIPS: KVM: handle pending work before entering the guest
+
+   # Config
+   MIPS: select HAVE_POSIX_CPU_TIMERS_TASK_WORK                       *
+   MIPS: Allow to enable PREEMPT_RT                                   *
+
+Note about the first patch: it comes from Vladimir Kondratiev's
+series [0]. It is here to make sure the series is standalone and we can
+discuss patches needed for PREEMPT_RT easily, as it is key.
+
+My testing was done with more patches than that:
+ - some fixes on gpio-nomadik [1], the platform's GPIO controller.
+ - MIPS hotplug fixes, to be sent soon.
+ - MACB patches to improve IRQ management, to be sent soon.
+
+[0]: https://lore.kernel.org/lkml/20261123-i6500-cm3-pmu-v4-1-5a9f5351688f@mobileye.com/
+[1]: https://lore.kernel.org/all/20261218-rt-gpio-nomadik-v1-0-20f2845369c3@bootlin.com/
+
+Signed-off-by: Théo Lebrun <theo.lebrun@bootlin.com>
+---
+Paul Burton (1):
+      mips: {cm,cpc}: Make cm_core_lock, cpc_core_lock raw spinlocks
+
+Théo Lebrun (20):
+      MIPS: module: make dbe_lock a raw spinlock
+      MIPS: sysrq: make show_lock a raw spinlock
+      MIPS: perf: convert pmuint_rwlock to a raw spinlock
+      MIPS: BMIPS: make ipi_lock a raw spinlock
+      MIPS: BCM63XX: make the interrupt controller locks raw spinlocks
+      MIPS: lantiq: irq: fix irq_set_handler API misuse
+      MIPS: lantiq: irq: make ltq_eiu_lock a raw spinlock
+      MIPS: Loongson2EF: lemote-2f: make the EC locks raw spinlocks
+      MIPS: traps: enable interrupts before sending SIGBUS on bus error
+      MIPS: mm: tlb-r4k: do not allocate memory for TLB uniquification
+      MIPS: SGI-IP28: drop the uninitialised spinlock in prom_cleanup()
+      MIPS: Octeon: mark the PCI MSI demultiplexing interrupts IRQF_NO_THREAD
+      MIPS: SNI: fix the ISA cascade interrupts with forced threading
+      MIPS: TXx9: fix the i8259 cascade interrupt with forced threading
+      MIPS: SGI-IP22: mark the EISA cascade interrupt IRQF_NO_THREAD
+      MIPS: KVM: free GPA page tables with free_page()
+      MIPS: KVM: make the CP0_Count hrtimer expire in hard interrupt context
+      MIPS: KVM: handle pending work before entering the guest
+      MIPS: select HAVE_POSIX_CPU_TIMERS_TASK_WORK
+      MIPS: Allow to enable PREEMPT_RT
+
+ arch/mips/Kconfig                            |  2 +
+ arch/mips/bcm63xx/irq.c                      | 32 +++++++--------
+ arch/mips/include/asm/kvm_host.h             |  1 +
+ arch/mips/kernel/mips-cm.c                   | 20 ++++-----
+ arch/mips/kernel/mips-cpc.c                  | 12 +++---
+ arch/mips/kernel/module.c                    | 14 +++----
+ arch/mips/kernel/perf_event_mipsxx.c         | 14 +++----
+ arch/mips/kernel/smp-bmips.c                 | 10 ++---
+ arch/mips/kernel/sysrq.c                     |  6 +--
+ arch/mips/kernel/traps.c                     |  1 +
+ arch/mips/kvm/Kconfig                        |  1 +
+ arch/mips/kvm/emulate.c                      |  5 ++-
+ arch/mips/kvm/mips.c                         | 61 ++++++++++++++++++++++------
+ arch/mips/kvm/mmu.c                          | 37 +++++++++++++++--
+ arch/mips/lantiq/irq.c                       |  8 ++--
+ arch/mips/loongson2ef/lemote-2f/ec_kb3310b.c | 16 ++++----
+ arch/mips/mm/tlb-r4k.c                       | 35 +++++++++++-----
+ arch/mips/pci/msi-octeon.c                   | 24 +++++++----
+ arch/mips/sgi-ip22/ip22-eisa.c               |  3 +-
+ arch/mips/sgi-ip22/ip22-mc.c                 |  7 ++--
+ arch/mips/sni/a20r.c                         |  4 ++
+ arch/mips/sni/irq.c                          |  3 +-
+ arch/mips/sni/pcit.c                         |  8 ++--
+ arch/mips/sni/rm200.c                        |  6 +--
+ arch/mips/txx9/generic/pci.c                 |  2 +-
+ 25 files changed, 215 insertions(+), 117 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 6/6] x86: KVM: remove the dummy allocation case from async page fault handling
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+A write of the apf-enable MSR that goes from enabled to enabled might
+trigger *both* a broadcast notification interrupt and, later, individual
+interrupts for pending asynchronous page faults.  This could trigger dummy
+allocation in hardirq on PREEMPT_RT kernels.  While Linux will never do
+such a write, the host might do a KVM_SET_MSRS call that would result in
+the broadcast notification, to be followed by an individual notification.
+
+However, even in that case the dummy allocation case is unnecessary!
+The page ready notification for asynchronous page faults is delivered as
+an interrupt to the same vCPU that received the not-present exception;
+and as long as interrupts are not enabled before the page fault is
+registered in the sleepers' hash table (which is now the case indeed),
+the interrupt handler knows that there must have been a prior registration.
+
+Therefore, drop the dummy allocation and just ignore an individual
+notification that cannot find a sleeper.  Because the host can trigger it,
+do not complain too loudly if it actually happens, and only do a pr_once().
+
+Cc: stable@vger.kernel.org
+Cc: Sean Christopherson <seanjc@google.com>
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+Link: https://patch.msgid.link/20261105164531.313849-4-pbonzini@redhat.com
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+---
+ arch/x86/include/asm/kvm_para.h |  1 -
+ arch/x86/kernel/kvm.c           | 66 ++++++++-------------------------
+ 2 files changed, 15 insertions(+), 52 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 5/6] KVM: x86: register asynchronous page fault waits with interrupts disabled
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+Register the waiter for asynchronous page faults in L2 before interrupts
+are enabled.  This makes it impossible to have a page ready notification
+that is sent before the waiter is registered; therefore, it removes
+the need to detect such a notification in kvm_async_pf_task_wake(),
+which is complicated and not at all PREEMPT_RT-friendly.
+
+Reported-by: syzbot+f11512d1e5878ba5e60e@syzkaller.appspotmail.com
+Link: https://patch.msgid.link/auqAsEk9o6buPNiR@google.com
+Cc: stable@vger.kernel.org
+Co-developed-by: Sean Christopherson <seanjc@google.com>
+Signed-off-by: Sean Christopherson <seanjc@google.com>
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+---
+ arch/x86/include/asm/kvm_host.h |  5 +++--
+ arch/x86/kvm/mmu.h              | 16 ++++++++++++++++
+ arch/x86/kvm/mmu/mmu.c          | 21 ++-------------------
+ arch/x86/kvm/svm/nested.c       |  4 ----
+ arch/x86/kvm/svm/svm.c          | 15 +++++++--------
+ arch/x86/kvm/vmx/main.c         | 20 +++++++++++---------
+ arch/x86/kvm/vmx/nested.c       |  3 +--
+ arch/x86/kvm/vmx/vmx.c          |  4 ----
+ arch/x86/kvm/x86.c              | 19 +++++++++++++++++--
+ 9 files changed, 57 insertions(+), 50 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 4/6] x86: KVM: split kvm_async_pf_queue_task from kvm_async_pf_task_wait_schedule
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+Asynchronous page fault handling has some wonky code to detect page ready
+notifications that are sent before the waiter is registered.  When page
+ready notifications for asynchronous page faults were separated from
+not-present notifications and turned into an interrupt, this code was
+unwittingly made almost-redundant.  Page ready notification is now delayed
+until after interrupts are enabled; and for an asynchronous page fault
+that occur outside guest mode, Linux never enables interrupts between the
+delivery of the #PF exception and the call to kvm_async_pf_queue_task().
+Therefore, the dummy allocation path is fully dead on that common path.
+
+For the nested virtualization case, however, vmx.c and svm.c do record
+in the interrupt-disabled region whether a #PF vmexit is an asynchronous
+page fault, but the processing needs to be done at the end of the vmexit
+book-keeping.  For this reason, kvm_async_pf_task_wait_schedule() is
+only done in kvm_handle_page_fault().
+
+Because of this, the vCPU thread can be preempted before
+kvm_async_pf_task_wait_schedule() is called, and apf_task_wake_one() may
+then not find the vCPU thread in the waiters list.  It then allocates
+the struct kvm_task_sleep_node* on behalf of the task that received
+the asynchronous page fault.  Besides keeping alive the wonky code,
+allocating the node from an hardirq-disabled region is a problem for
+PREEMPT_RT kernels, as duly reported by syzkaller.
+
+To allow early registration of the waiter, split kvm_async_pf_queue_task()
+out of kvm_async_pf_task_wait_schedule() and publish it; for now, with
+no functional change.
+
+Cc: stable@vger.kernel.org
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+---
+ arch/x86/include/asm/kvm_para.h | 21 +++++++++++++++++++--
+ arch/x86/kernel/kvm.c           | 33 +++++++++++++--------------------
+ arch/x86/kvm/mmu/mmu.c          |  4 +++-
+ 3 files changed, 35 insertions(+), 23 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 2/6] KVM: x86: never reflect a vmexit that was handled via fastpath
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+An exit that has been handled by KVM must never be reflected to L1.  This
+could never cause problems, because the only case of a fastpath vmexit
+handled while L2 is running is the preemption timer and
+nested_vmx_l0_wants_exit() unconditionally returns true for
+EXIT_REASON_PREEMPTION_TIMER.
+
+However, asynchronous page fault is actually a case in which a vmexit's
+exit code corresponds to something that could be reflected to L1.  In
+preparation for handling asynchronous page faults via fastpath vmexits,
+block anything other than EXIT_FASTPATH_NONE from being reflected
+into a nested hypervisor.
+
+Cc: stable@vger.kernel.org
+Cc: Sean Christopherson <seanjc@google.com>
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+---
+ arch/x86/kvm/svm/svm.c | 2 +-
+ arch/x86/kvm/vmx/vmx.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 3/6] x86: KVM: take b->lock around wait
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+If a vCPU thread is migrated between an async page fault vmexit and the
+call to kvm_async_pf_wait_schedule(), the wait will occur on a different
+CPU than the page ready notification.  When this happens,
+kvm_async_pf_wait_schedule() can exit and free the on-stack node
+before swake_up_one() finishes.  Avoid this by protecting the
+accesses to &n.link with the bucket spinlock.
+
+Note that in principle this could use a single critical section that
+also covers kvm_async_pf_queue_task(), but that call is going to be
+moved out of kvm_async_pf_wait_schedule().
+
+Cc: stable@vger.kernel.org
+Cc: Sean Christopherson <seanjc@google.com>
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+Link: https://patch.msgid.link/20261105164531.313849-2-pbonzini@redhat.com
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+---
+ arch/x86/kernel/kvm.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v3 1/6] KVM: x86: allow handle_exit_irqoff to return EXIT_FASTPATH_*
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+Let handle_exit_irqoff() pass what it did to vcpu_enter_guest() and/or
+handle_exit().  This will be needed to trigger async page fault handling,
+and to suppress reflection of APF #PF exceptions, once vcpu->arch
+will no longer have a host_apf_flags field.
+
+Cc: stable@vger.kernel.org
+Reviewed-by: Sean Christopherson <seanjc@google.com>
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+Link: https://patch.msgid.link/20261105164531.313849-5-pbonzini@redhat.com
+Signed-off-by: Paolo Bonzini <pbonzini@redhat.com>
+---
+ arch/x86/include/asm/kvm_host.h | 2 +-
+ arch/x86/kvm/svm/svm.c          | 4 +++-
+ arch/x86/kvm/vmx/main.c         | 6 ++++--
+ arch/x86/kvm/x86.c              | 3 ++-
+ 4 files changed, 10 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3 0/6] KVM: remove the dummy allocation case from async page fault handling
+Author: Paolo Bonzini <pbonzini@redhat.com>
+
+Asynchronous page fault handling is supposedly able to detect page
+ready notifications that are sent before the waiter is registered,
+but this code is broken for PREEMPT_RT because it tries to allocate in
+hardirq-disabled context.
+
+Fortunately, this code has been almost dead since page ready notification
+was moved to an interrupt!  The notification will be delivered to the same
+vCPU as the waiter, and not until after the waiter enables interrupts;
+outside guest mode, interrupts are only enabled once the waiter has
+registered itself, which guarantees that an outstanding (non-spurious)
+waiter will always be found.  This unfortunately is not the case for
+asynchronous page faults that are delivered while in guest mode, but
+that can be fixed and the dubious code removed.
+
+Paolo
+
+
+v2->v3:
+- new patch 2, "KVM: x86: never reflect a vmexit that was handled via fastpath"
+- split out "x86: KVM: split kvm_async_pf_queue_task from kvm_async_pf_task_wait_schedule"
+- introduce EXIT_FASTPATH_APF to cover case where token is 0
+- squash the two KVM patches together
+- mark all KVM patches for stable to account for the squashing
+
+
+Paolo Bonzini (6):
+  KVM: x86: allow handle_exit_irqoff to return EXIT_FASTPATH_*
+  KVM: x86: never reflect a vmexit that was handled via fastpath
+  x86: KVM: take b->lock around wait
+  x86: KVM: split kvm_async_pf_queue_task from
+    kvm_async_pf_task_wait_schedule
+  KVM: x86: register asynchronous page fault waits with interrupts
+    disabled
+  x86: KVM: remove the dummy allocation case from async page fault
+    handling
+
+ arch/x86/include/asm/kvm_host.h |   5 +-
+ arch/x86/include/asm/kvm_para.h |  20 ++++++-
+ arch/x86/kernel/kvm.c           | 103 ++++++++++----------------------
+ arch/x86/kvm/mmu.h              |  16 +++++
+ arch/x86/kvm/mmu/mmu.c          |  19 +-----
+ arch/x86/kvm/svm/nested.c       |   4 --
+ arch/x86/kvm/svm/svm.c          |  19 +++---
+ arch/x86/kvm/vmx/main.c         |  24 ++++----
+ arch/x86/kvm/vmx/nested.c       |   3 +-
+ arch/x86/kvm/vmx/vmx.c          |   6 +-
+ arch/x86/kvm/x86.c              |  20 ++++++-
+ 11 files changed, 116 insertions(+), 123 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v6 2/4] rust: vfio: pci: add Operations::bar_len()
+Author: Simon Song <xinmengs@nvidia.com>
+
+A variant driver can present a BAR to userspace that is smaller than the
+BAR of the hardware. The VFIO PCI core provides the get_bar_len()
+callback for that and uses the returned size wherever it presents the
+BAR or checks an access to it.
+
+Add Operations::bar_len() to report a BAR's size through get_bar_len(),
+capped at the size of the PCI resource, and apply the same cap in the
+DMA buffer export path.
+
+The core first calls get_bar_len() from vfio_pci_core_finish_enable(),
+after open_device() has created the open data, and again from later BAR
+operations. Add a private DataQuery context to access the callback data
+from both, because none of the per-operation callback contexts covers
+the first-open call.
+
+Signed-off-by: Simon Song <xinmengs@nvidia.com>
+---
+ rust/kernel/vfio.rs     | 19 ++++++---
+ rust/kernel/vfio/pci.rs | 92 ++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 100 insertions(+), 11 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v6 4/4] vfio/nova-vgpu: add the Rust VFIO variant driver
+Author: Simon Song <xinmengs@nvidia.com>
+
+
+NVIDIA vGPU VFs need nova-core to manage their instances when assigned
+to userspace through VFIO.
+
+Add a Rust VFIO PCI variant driver that uses the typed SR-IOV PF APIs
+to create an instance on first open and close it on last close. Expose
+the assigned device and subsystem IDs, and reset the active vGPU
+instance on PCI reset.
+
+Report the size of the framebuffer BAR (BAR1) of the assigned vGPU type
+to the VFIO PCI core, because that size can be smaller than the BAR of
+the VF.
+
+Match the supported NVIDIA devices through VFIO override-only entries.
+Devices without an available Nova vGPU interface use ordinary PCI
+passthrough.
+
+Register the VFIO device from probe and keep the Registration in the
+PCI driver data, so that unbind unregisters it. Extend the GPU build
+rules to make nova-core crate metadata available to the VFIO driver and
+export the Rust symbols it references.
+
+Signed-off-by: Danilo Krummrich <dakr@kernel.org>
+Signed-off-by: Zhi Wang <zhiw@nvidia.com>
+Signed-off-by: Simon Song <xinmengs@nvidia.com>
+---
+ drivers/gpu/Makefile                |  15 +-
+ drivers/vfio/pci/Kconfig            |   2 +
+ drivers/vfio/pci/Makefile           |   2 +
+ drivers/vfio/pci/nova-vgpu/Kconfig  |  20 ++
+ drivers/vfio/pci/nova-vgpu/Makefile |   3 +
+ drivers/vfio/pci/nova-vgpu/main.rs  | 423 ++++++++++++++++++++++++++++
+ 6 files changed, 462 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v6 0/4] vfio/nova-vgpu: add the NVIDIA VFIO variant driver
+Author: Simon Song <xinmengs@nvidia.com>
+
+This is v6 of the NVIDIA VFIO variant driver. It absorbs the two
+unapplied patches (7 and 8) of the Rust VFIO PCI abstractions v7 [1],
+with review comments addressed.
+
+This series is based on drm-rust-next [2] and depends on:
+
+* v8 of the vGPU manager series [3],
+* the Rust VFIO PCI abstractions [1] and the driver_override opt-in [4]
+  in driver-core-next, and
+* the BAR length callback of the VFIO PCI core [5] in vfio next.
+
+An integration branch with this series and all of its dependencies is
+at [6].
+
+Changes since v5 [7] and since v7 of the abstractions [1]:
+
+* Drop pci::Device::from_raw() and get the PCI device from the parent
+  device of the VFIO device instead (Danilo).
+* Rename StandardBarIndex::as_u32() to into_u32() (Danilo).
+* Rebase the PF API onto v8 of the vGPU manager series [3].
+* Refuse to enable VFs when the PF booted without vGPU mode, and make
+  the PF API data a plain struct (Sashiko).
+* Use the BAR length callback [5] for the framebuffer BAR size and drop
+  the driver's own limits and ioeventfd check (Alex).
+* Depend on RUST_VFIO_PCI_ABSTRACTIONS (Alex, Danilo), rename the
+  driver source to main.rs and opt in to driver_override (Alex).
+* Document the guest device ID and the scope of reset_prepare() (Alex).
+* Log a failed vGPU reset instead of returning the error (Sashiko).
+
+[1] https://lore.kernel.org/all/20261215012447.2730289-1-xinmengs@nvidia.com/
+[2] https://gitlab.freedesktop.org/drm/rust/kernel/-/tree/drm-rust-next
+[3] https://lore.kernel.org/all/cover.1797530386.git.alkumar@nvidia.com/
+[4] https://lore.kernel.org/all/20261206193147.618146-1-dakr@kernel.org/
+[5] https://lore.kernel.org/all/20261211165300.3649359-1-xinmengs@nvidia.com/
+[6] https://github.com/xinmengsong/linux/tree/nova-vgpu-vfio-v6-integration
+[7] https://lore.kernel.org/all/20261204144900.286240-1-xinmengs@nvidia.com/
+
+Danilo Krummrich (1):
+  vfio/nova-vgpu: add the Rust VFIO variant driver
+
+Simon Song (2):
+  rust: pci: add StandardBarIndex
+  rust: vfio: pci: add Operations::bar_len()
+
+Zhi Wang (1):
+  gpu: nova-core: publish typed SR-IOV PF APIs
+
+ drivers/gpu/Makefile                   |  15 +-
+ drivers/gpu/nova-core/driver.rs        |  38 ++-
+ drivers/gpu/nova-core/nova_core.rs     |   3 +-
+ drivers/gpu/nova-core/vgpu.rs          |   1 -
+ drivers/gpu/nova-core/vgpu/vgpu_api.rs |  83 ++++-
+ drivers/vfio/pci/Kconfig               |   2 +
+ drivers/vfio/pci/Makefile              |   2 +
+ drivers/vfio/pci/nova-vgpu/Kconfig     |  20 ++
+ drivers/vfio/pci/nova-vgpu/Makefile    |   3 +
+ drivers/vfio/pci/nova-vgpu/main.rs     | 423 +++++++++++++++++++++++++
+ rust/kernel/pci.rs                     |   3 +-
+ rust/kernel/pci/io.rs                  |  29 ++
+ rust/kernel/vfio.rs                    |  19 +-
+ rust/kernel/vfio/pci.rs                |  92 +++++-
+ 14 files changed, 712 insertions(+), 21 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v6 1/4] rust: pci: add StandardBarIndex
+Author: Simon Song <xinmengs@nvidia.com>
+
+The Rust VFIO PCI abstraction needs a checked type for standard BAR
+indices in its BAR length callback.
+
+Add StandardBarIndex for indices below PCI_STD_NUM_BARS.
+
+Suggested-by: Danilo Krummrich <dakr@kernel.org>
+Signed-off-by: Simon Song <xinmengs@nvidia.com>
+---
+ rust/kernel/pci.rs    |  3 ++-
+ rust/kernel/pci/io.rs | 29 +++++++++++++++++++++++++++++
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: x86/mmu: Wait for lockless SPTE walkers before freeing shadow pages
+Author: nanx95726 <nanx95726@gmail.com>
+
+
+Wait for vCPUs to leave guest mode, which includes lockless shadow page
+table walkers in READING_SHADOW_PAGE_TABLES, before freeing zapped
+shadow pages when an arch remote TLB flush is installed and the MMU may
+use lockless walks.
+
+kvm_mmu_commit_zap_page() relies on kvm_flush_remote_tlbs() to publish
+its page table modifications and wait for all vCPUs that were walking
+shadow page tables locklessly before it frees the zapped shadow pages.
+On x86, kvm_flush_remote_tlbs() skips the KVM_REQ_TLB_FLUSH request and
+its wait whenever kvm_arch_flush_remote_tlbs() returns success, i.e.
+whenever kvm_x86_ops.flush_remote_tlbs() reports that it performed the
+TLB invalidation.
+
+The Hyper-V guest-mapping flush used by vmx when KVM runs as a Hyper-V
+L1 guest with nested virtualization (HV_X64_NESTED_GUEST_MAPPING_FLUSH,
+bit 18 of ms_hyperv.nested_features) is such a callback.  It invalidates
+TLB entries via a hypercall, but it does not synchronize with vCPUs in
+READING_SHADOW_PAGE_TABLES.  Consequently another vCPU can still be in
+shadow_page_table_clear_flood() and dereference a kvm_mmu_page through
+sptep_to_sp() after kvm_mmu_track_write() zapped and freed that shadow
+page.  The lockless walker then writes to sp->write_flooding_count in
+the freed kvm_mmu_page_header (a 4-byte write at offset 0x4c of a
+184-byte slab object), i.e. a use-after-free.
+
+Fix this by waiting via KVM_REQ_OUTSIDE_GUEST_MODE after
+kvm_flush_remote_tlbs() when kvm_x86_ops.flush_remote_tlbs is installed
+and kvm_mmu_may_use_lockless_walk() is true.  Check the pointer at
+runtime so that any future arch TLB flush implementation gets the same
+treatment, and unguard the kvm_x86_ops fields from CONFIG_HYPERV so the
+check compiles and stays NULL when Hyper-V support is disabled.
+KVM_REQ_OUTSIDE_GUEST_MODE has KVM_REQUEST_WAIT and no action, so it
+only provides the missing synchronization without requesting a redundant
+TLB flush, and it is a no-op when the generic KVM_REQ_TLB_FLUSH request
+already waited.  Setups with direct TDP and no indirect shadow pages are
+not affected.
+
+Fixes: b08660e59dbd ("KVM: x86: Add tlb remote flush callback in kvm_x86_ops.")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+---
+ arch/x86/include/asm/kvm_host.h |  2 --
+ arch/x86/kvm/mmu/mmu.c          | 14 ++++++++++++++
+ 2 files changed, 14 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: riscv: Preserve lower-level G-stage tables on huge-page mappings
+Author: Jinyu Tang <tjytimi@163.com>
+
+RISC-V KVM can overwrite an existing G-stage table entry when installing
+a huge leaf mapping. If the target huge range already has lower-level
+page tables, kvm_riscv_gstage_set_pte() can replace the non-leaf entry
+with a leaf PTE, disconnecting and leaking the lower-level page tables.
+
+For THP-backed memory, transparent_hugepage_adjust() also rewrites the
+fault GPA to the PMD base. If a PMD mapping was split for dirty logging
+and dirty logging is later disabled, a fault above the PMD base looks up
+and updates the wrong 4K entry because aligning the GPA drops the 4K
+offset before the G-stage lookup. As a result, the faulting 4K entry can
+remain write-protected, causing the vCPU to repeatedly fault on the same
+instruction. Aligning the GPA there is unnecessary because
+kvm_riscv_gstage_map_page() already aligns out_map->addr to page_size.
+
+Keep the original fault GPA in transparent_hugepage_adjust() and bound
+kvm_riscv_gstage_map_page() to the level reached by
+kvm_riscv_gstage_get_leaf(), advancing hpa to the sub-page offset. For a
+1G range this tries 2M at an empty PMD entry before falling back to 4K
+where a PTE table is already present.
+
+Suggested-by: Sashiko <sashiko-bot@kernel.org>
+Fixes: 9d05c1fee837 ("RISC-V: KVM: Implement stage2 page table programming")
+Fixes: 6ad36f39a769 ("RISC-V: KVM: Split huge pages during fault handling for dirty logging")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jinyu Tang <tjytimi@163.com>
+---
+This combines and reworks the remaining two G-stage huge-page fixes
+(patches 1/5 and 2/5) from the earlier KVM_PRE_FAULT_MEMORY series [1],
+whose patches 3/5 through 5/5 have already been merged:
+  - Combine both fixes into one commit and bound the mapping level to
+    ptep_level in kvm_riscv_gstage_map_page(), trying 2M before 4K for
+    1G ranges instead of falling straight back to 4K on -EEXIST (Anup).
+
+[1] https://lore.kernel.org/r/20260815102833.864330-1-jinyu.tang@linux.dev
+
+ arch/riscv/kvm/gstage.c | 16 ++++++++++++++++
+ arch/riscv/kvm/mmu.c    |  5 ++---
+ 2 files changed, 18 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 10/10] KVM: selftests: Check irqfd resampling capability
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+Userspace can use the VM's KVM_CAP_IRQFD_RESAMPLE result as soon
+as it creates a VGICv5. If KVM only changes the result during VGIC
+initialisation, userspace can still select a resampling path that
+won't work for that VM.
+
+Query the VM before and immediately after KVM_CREATE_DEVICE to
+check that support disappears at creation. Check the system query
+and the ordinary irqfd capability as controls.
+
+Initialise the VGICv5 before testing assignment, which requires an
+initialised interrupt controller. Check that a resampling assignment
+with two valid eventfds fails with EINVAL, then assign and deassign
+a plain irqfd on the same GSI.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ tools/testing/selftests/kvm/arm64/vgic_v5.c | 36 +++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 09/10] KVM: arm64: vgic-v5: Report irqfd resampling as
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+KVM advertises irqfd resampling for VGICv5 VMs, but GICv5 hardware
+handles guest interrupt deactivation without notifying KVM. This
+leaves KVM unable to deassert the interrupt and signal the resamplefd.
+
+Set no_irqfd_resample on successful VGICv5 creation so the VM's
+KVM_CAP_IRQFD_RESAMPLE query returns zero as soon as KVM_CREATE_DEVICE
+succeeds, before VGIC initialisation.
+
+Return EINVAL for KVM_IRQFD assignments with KVM_IRQFD_FLAG_RESAMPLE
+once the VGICv5 is initialised. Plain irqfds remain available and
+the /dev/kvm capability query continues to report support.
+
+Fixes: 9b7aa05533f1b ("KVM: arm64: gic-v5: Probe for GICv5 device")
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/arm.c            | 17 ++++++++++++++++-
+ arch/arm64/kvm/vgic/vgic-init.c |  3 +++
+ include/kvm/arm_vgic.h          |  1 +
+ 3 files changed, 20 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 08/10] KVM: arm64: gic-v5: Gate VPE selection control on
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+When setting up a VPE, KVM sets IRS_VPE_CR0.DPS to disable virtual
+1ofN selection before programming the doorbell. The write is
+unconditional, even on an IRS where virtual 1ofN is unavailable,
+and hence routing is already targeted and DPS is RES0.
+
+Cache the host IRS_IDR0 and check VIRT_ONE_N before writing DPS.
+Only wait for the operation to complete if we issued the write.
+
+Fixes: d749533c006d4 ("KVM: arm64: gic-v5: Implement VPE IRS MMIO Ops")
+Reported-by: Fuad Tabba <fuad.tabba@linux.dev>
+Closes: https://lore.kernel.org/r/CA+EHjTxyzmrs_MmyR+mgd2i3o+WsCJXUDeFYMazx90HcMsRpcw@mail.gmail.com
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-v5.c | 16 +++++++++-------
+ include/kvm/arm_vgic.h        |  1 +
+ 2 files changed, 10 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 07/10] KVM: arm64: gic-v5: Store encoded IRS register
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+We unpack the virtual IRS register values on writes and build them
+back up on reads. For a split IRS_IST_BASER write we also have to
+rebuild the old value before we can merge in the half being written.
+
+Keep the masked register values in their architectural encoding and
+extract fields where the emulation needs them. This lets the BASER
+handlers use the existing VGIC helpers for split accesses. It also
+lets userspace restore compare the masked IST_BASER and IST_CFGR
+values directly with the configuration of an allocated IST.
+
+Keep deriving the PE count, IAFFID width and selector status from
+the current VGIC state.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c    | 341 +++++++++++------------------------
+ arch/arm64/kvm/vgic/vgic-v5-tables.c |   7 +-
+ include/kvm/arm_vgic.h               |  78 ++------
+ 3 files changed, 123 insertions(+), 303 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 06/10] KVM: arm64: gic-v5: Add a helper for RAZ/WI IRS
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The descriptors for unimplemented IRS registers repeat the same
+read-as-zero and write-ignore handlers.
+
+Wrap those handlers in a descriptor helper and keep each register's
+existing width and access sizes.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 129 +++++++++++++++-----------------------
+ 1 file changed, 50 insertions(+), 79 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 05/10] KVM: arm64: gic-v5: Simplify validation of the
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The virtual IRS advertises linear ISTs without metadata. Userspace
+restore also rejects IDR2 values that advertise two levels or
+metadata.
+
+Check that IST_CFGR selects a linear table with 4-byte entries.
+Keep checking the LPI ID width against the limits advertised in
+IDR2.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 26 ++++++--------------------
+ 1 file changed, 6 insertions(+), 20 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 04/10] KVM: arm64: gic-v5: Simplify SPI selection for
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The virtual IRS owns every SPI and starts at ID zero. IDR5 and IDR6
+therefore advertise the same count, and userspace cannot restore a
+different count or a nonzero IDR7 base.
+
+Use the local SPI count as the exclusive upper bound for SPI_SELR.
+A zero count already rejects every unsigned ID. Return zero for IDR7
+and validate the migration value against zero, since the base is fixed.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 30 +++++++++---------------------
+ include/kvm/arm_vgic.h            |  4 ----
+ 2 files changed, 9 insertions(+), 25 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 03/10] KVM: selftests: Check VGICv5 IRS PA range
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The IRS reset value and the PA range restored by userspace follow
+the same KVM address limit. A regression in either path could let
+the virtual IRS advertise a wider range than KVM can support.
+
+Derive the expected IRS_IDR0.PA_RANGE from KVM_CAP_ARM_VM_IPA_SIZE
+and check the reset value through the IRS register attributes. Try
+each field encoding, checking that accepted values read back as
+written and that an out-of-range value returns -EINVAL and leaves
+IDR0 intact. Restore the original register before the other
+attribute checks.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ tools/testing/selftests/kvm/arm64/vgic_v5.c        | 39 ++++++++++++++++++++++
+ tools/testing/selftests/kvm/include/arm64/gic_v5.h |  1 +
+ 2 files changed, 40 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 02/10] KVM: arm64: gic-v5: Derive IRS PA range from
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+We initialise IRS_IDR0.PA_RANGE from the sanitised CPU PARange. KVM's
+stage-2 address limit can be lower, for example when the host supports
+a wider range than KVM can use with its page size. The virtual IRS can
+therefore advertise an address range KVM cannot support. Userspace can
+also restore a value above that limit.
+
+Use vgic_v5_get_pa_range() for the reset value and reject userspace
+writes with a larger PA_RANGE. Both paths then use the same limit,
+based on the address width KVM can actually support.
+
+On migration, the saved IRS_IDR0.PA_RANGE can exceed the destination's
+KVM limit, for example when the source supports a wider address range.
+Restoring such a value now fails with -EINVAL.
+
+Fixes: f116c96e451b6 ("KVM: arm64: gic-v5: Add GICv5 IRS IODEV and MMIO emulation")
+Suggested-by: Oliver Upton <oupton@kernel.org>
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Link: https://lore.kernel.org/r/auu-lARR4dQk2D3g@kernel.org
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 01/10] KVM: arm64: gic-v5: Add a shared PA range helper
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The virtual IRS and ITS need to express KVM's address limit in their
+PA_RANGE fields. kvm_get_pa_bits() gives us a width in bits, and the
+register fields use the architectural PARange encoding.
+
+Add vgic_v5_get_pa_range() in the common GICv5 code. Start with the
+52-bit encoding and step down until the encoded width fits within
+KVM's limit. Both emulations can use this conversion when setting
+their default range and validating values restored by userspace.
+
+Suggested-by: Oliver Upton <oupton@kernel.org>
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Link: https://lore.kernel.org/r/auu-lARR4dQk2D3g@kernel.org
+---
+ arch/arm64/kvm/vgic/vgic-v5.c | 18 ++++++++++++++++++
+ arch/arm64/kvm/vgic/vgic.h    |  1 +
+ 2 files changed, 19 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 00/10] KVM: arm64: Fix VGICv5 IRS setup and irqfd
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+This series fixes three issues in VGICv5. The virtual IRS can
+advertise a wider physical address range than KVM supports. VPE setup
+writes the virtual 1ofN control even when the host IRS lacks that
+feature. KVM also advertises irqfd resampling on the VM fd even though
+hardware handles interrupt deactivation without notifying KVM. The
+series also simplifies the virtual IRS register emulation and adds
+selftests for the PA range and irqfd capability.
+
+Patch 1 adds a PA range helper for the IRS and ITS. KVM gives us the
+address width in bits, and the helper picks the largest PA_RANGE
+encoding that fits within that limit.
+
+Patch 2 uses the helper for the virtual IRS. The sanitised CPU PARange
+can be wider than the address range KVM can support for a guest. Use
+KVM's limit to choose the default IRS_IDR0.PA_RANGE and reject values
+above that limit when userspace restores IDR0.
+
+Patch 3 checks the default PA range against KVM_CAP_ARM_VM_IPA_SIZE
+and tries each encoding through the IRS register attributes. Accepted
+values should read back as written. Rejected writes should leave IDR0
+intact.
+
+Patch 4 simplifies SPI selection. The virtual IRS owns every SPI
+starting at ID zero, so its SPI count is the exclusive upper bound for
+SPI_SELR.  The same check rejects every ID when there are no SPIs.
+
+Patch 5 simplifies IST_CFGR validation to match what the virtual IRS
+advertises. It checks for a linear table with 4-byte entries and keeps
+checking the LPI ID width against the limits in IDR2.
+
+Patch 6 introduces a descriptor helper for unimplemented IRS registers
+that read as zero and ignore writes.
+
+Patch 7 keeps the virtual IRS registers in their encoded form. A split
+write to IST_BASER can then merge the new half directly into the
+stored value, and migration can compare the masked register values
+directly.
+
+Patch 8 checks for virtual 1ofN support before writing IRS_VPE_CR0.DPS
+during VPE setup. When the host IRS supports targeted routing only,
+there is no DPS write to wait for before setting up the doorbell.
+
+Patch 9 reports irqfd resampling as unavailable on the VM fd as soon
+as VGICv5 creation succeeds. Hardware handles interrupt deactivation
+without notifying KVM, so KVM has no way to deassert the resampled
+interrupt and signal the resamplefd. It also rejects userspace
+attempts to configure a resamplefd with a GICv5 guest.
+
+Patch 10 checks the resampling capability before and immediately after
+VGICv5 creation. It also checks that the system fd still reports
+resampling support. After VGICv5 initialisation, it checks that
+resampling assignments fail with EINVAL and that ordinary irqfd
+assignment and deassignment still work.
+
+These changes are based on the kvmarm-7.5 tag in the KVM/arm64 tree.
+
+I built each patch in turn and ran the arm64 KVM vgic_v5 selftests on
+the Arm GICv5 FVP. The tests passed at each step, including the new
+IRS PA range and irqfd resampling checks.
+
+Thanks,
+Sascha
+
+---
+Changes in v2:
+- Patch 9: Reject KVM_IRQFD assignments with KVM_IRQFD_FLAG_RESAMPLE
+  on VGICv5 with EINVAL.
+- Patch 10: Check that a resampling assignment with valid eventfds
+  fails with EINVAL, then assign and deassign a plain irqfd on the
+  same GSI.
+- Link to v1: https://patch.msgid.link/20261217-kvm-vgicv5-fixes-v1-0-4e187e919e8f@arm.com
+
+---
+Sascha Bischoff (10):
+      KVM: arm64: gic-v5: Add a shared PA range helper
+      KVM: arm64: gic-v5: Derive IRS PA range from KVM's address limit
+      KVM: selftests: Check VGICv5 IRS PA range
+      KVM: arm64: gic-v5: Simplify SPI selection for the single virtual IRS
+      KVM: arm64: gic-v5: Simplify validation of the guest IST format
+      KVM: arm64: gic-v5: Add a helper for RAZ/WI IRS registers
+      KVM: arm64: gic-v5: Store encoded IRS register values
+      KVM: arm64: gic-v5: Gate VPE selection control on virtual 1ofN
+      KVM: arm64: vgic-v5: Report irqfd resampling as unsupported
+      KVM: selftests: Check irqfd resampling capability on VGICv5
+
+ arch/arm64/kvm/arm.c                               |  17 +-
+ arch/arm64/kvm/vgic/vgic-init.c                    |   3 +
+ arch/arm64/kvm/vgic/vgic-irs-v5.c                  | 521 +++++++--------------
+ arch/arm64/kvm/vgic/vgic-v5-tables.c               |   7 +-
+ arch/arm64/kvm/vgic/vgic-v5.c                      |  34 +-
+ arch/arm64/kvm/vgic/vgic.h                         |   1 +
+ include/kvm/arm_vgic.h                             |  84 +---
+ tools/testing/selftests/kvm/arm64/vgic_v5.c        |  75 +++
+ tools/testing/selftests/kvm/include/arm64/gic_v5.h |   1 +
+ 9 files changed, 311 insertions(+), 432 deletions(-)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 8/9] riscv: sbi-sse: Check lower priority handler resume after preemption
+Author: Clément Léger <clement.leger@linux.dev>
+
+When a higher priority event preempts a running handler, the lower
+priority handler must be resumed once the higher priority event
+completes. Record this in the high-priority test handler with a new
+resumed flag, and check it for every argument whose next event has a
+strictly higher priority (lower priority value, or equal priority
+with a lower event ID) instead of relying on the handler address.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ riscv/sbi-sse.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 6/9] riscv: sbi-sse: Test all reserved event ID ranges
+Author: Clément Léger <clement.leger@linux.dev>
+
+Extend sse_test_invalid_event_id() to cover all reserved event ID
+boundaries: local and global, ranges 0 to 3, start and end. All
+register/unregister/enable/disable/inject/read/write operations on
+these IDs must fail with SBI_ERR_INVALID_PARAM.
+
+Platform specific event IDs are not reserved (the platform may use
+them), so they are not part of this test.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ riscv/sbi-sse.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 5/9] riscv: sbi-sse: Test complete no-op when event is enabled but not running
+Author: Clément Léger <clement.leger@linux.dev>
+
+Add the missing sbi_sse_complete() ecall wrapper and verify in
+sse_test_inject_simple(), where the event is already enabled, that
+sbi_sse_complete() succeeds as a no-op and leaves the event in
+ENABLED state.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ lib/riscv/asm/sbi.h | 1 +
+ lib/riscv/sbi.c     | 5 +++++
+ riscv/sbi-sse.c     | 6 ++++++
+ 3 files changed, 12 insertions(+)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 9/9] riscv: sbi-sse: Test resume at a modified sepc value
+Author: Clément Léger <clement.leger@linux.dev>
+
+Add a diversion test on the local software event: the handler overwrites
+the saved regs->epc with the address of sse_divert_stub. The sbi_sse_entry
+epilogue writes it back into the sepc CSR before the sbi_sse_complete
+call, and event completion sets the program counter from the sepc CSR
+value, so execution must resume at the stub. The stub records the
+diversion in sse_divert_hit and jumps back to the original interrupted pc.
+
+The stub clobbers t0/t1 and resumes at the pc right after the inject
+ecall, mid-function rather than at a call boundary. The inject thus goes
+through a custom wrapper, sse_divert_inject(), whose ecall asm declares
+t0/t1 as clobbered so the compiler keeps no live value in them across the
+ecall, leaving the global sbi_ecall() untouched.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ riscv/sbi-asm.S | 27 ++++++++++++++
+ riscv/sbi-sse.c | 99 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 126 insertions(+)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 7/9] riscv: sbi-sse: Check that software events are masked at boot on all harts
+Author: Clément Léger <clement.leger@linux.dev>
+
+The SBI specification states that software events are masked initially
+on all harts. Verify this on every hart by calling sbi_sse_hart_mask()
+from sse_secondary_boot_and_unmask() (which runs on all harts via
+on_cpus()) and expecting SBI_ERR_ALREADY_STOPPED before unmasking.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ riscv/sbi-sse.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 4/9] riscv: sbi-sse: Test enable/disable state machine error cases
+Author: Clément Léger <clement.leger@linux.dev>
+
+Rename sse_test_register_error() to sse_test_basic_error() and extend
+it to cover the enable/disable state transitions of an event:
+
+- disable/enable on an unused event must fail with SBI_ERR_INVALID_STATE
+- disable on a registered but not enabled event must fail with
+  SBI_ERR_INVALID_STATE
+- enable on a registered event must succeed
+- enable on an already enabled event must fail with SBI_ERR_INVALID_STATE
+- unregister on an enabled event must fail with SBI_ERR_INVALID_STATE
+- disable on an enabled event must succeed
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ riscv/sbi-sse.c | 26 ++++++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 3/9] riscv: sbi-sse: Test multi-attribute write error ordering and atomicity
+Author: Clément Léger <clement.leger@linux.dev>
+
+A single sbi_sse_write_attrs() call covering several attributes must
+return the error of the first failing attribute in attribute ID order,
+and no attribute must be applied when any of them fails.
+
+Write PRIORITY (invalid value on RV64), CONFIG (valid) and
+PREFERRED_HART (read-only for local events) in one call for a local
+event and verify that SBI_ERR_INVALID_PARAM is returned and that the
+priority attribute was left unchanged.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ riscv/sbi-sse.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 2/9] riscv: sbi-sse: Test sstatus SIE/SPIE save and restore across SSE events
+Author: Clément Léger <clement.leger@linux.dev>
+
+When an SSE event is injected, the SBI implementation must save the
+interrupted sstatus.SIE into sstatus.SPIE and clear SIE while the
+event handler runs. On completion (sbi_sse_complete), SIE must be
+restored from SPIE and SPIE restored to the interrupted SPIE value.
+
+Set sstatus.SIE before injecting an event in the simple injection test
+and verify from the handler that SIE is cleared and SPIE holds the
+interrupted SIE value, then verify after completion that SIE is
+restored to its previous value. Also add the SR_SPIE definition needed
+for this.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ lib/riscv/asm/csr.h |  1 +
+ riscv/sbi-sse.c     | 16 +++++++++++++++-
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 1/9] riscv: sbi-sse: Check ENTRY_PC and ENTRY_ARG attributes after registration
+Author: Clément Léger <clement.leger@linux.dev>
+
+Once an event is registered with sbi_sse_register(), reading back the
+ENTRY_PC and ENTRY_ARG attributes must return the handler entry point
+and handler argument that were provided at registration time.
+
+Verify this in the simple injection test right after registering the
+event handler.
+
+Signed-off-by: Clément Léger <clement.leger@linux.dev>
+---
+ riscv/sbi-sse.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+----------------------------------------------------------------------
+
+[kvm-unit-tests PATCH v2 0/9] riscv: sbi-sse: extend SSE testsuite coverage
+Author: Clément Léger <clement.leger@linux.dev>
+
+While testing the SBI SSE KVM implementation, some gaps in the SSE
+testsuite were found. This series tries to address them by adding
+new tests:
+- ENTRY_PC/ENTRY_ARG readback after registration
+- sstatus SIE/SPIE save and restore across event handling
+- multi-attribute write error ordering and atomicity
+- enable/disable/unregister state machine error cases
+- complete() no-op behaviour, run for each event in the loop
+- all reserved/platform event ID ranges rejected with INVALID_PARAM
+- SSE events masked at boot on all harts
+- lower-priority handler resume after higher-priority preemption
+- resume at handler-modified SEPC (divert test using a small assembly
+  stub in riscv/sbi-asm.S)
+
+Verified with QEMU and under nested KVM with the RISC-V SBI SSE
+implementation.
+
+---
+v2:
+ - Use regs->sepc in divert test instead of modifying INTERRUPTED_SEPC
+ - Rename sse_arg_has_higher_priority to sse_arg_has_lower_priority()
+ - Fix SIE being restored wrongly even if a failure happened before
+   setting SIE
+ - Use a custom ecall wrapper for divert test that set t0/t1 as clobbers
+ - Tests all reserved event id ranges but not the plat ones
+
+Clément Léger (9):
+  riscv: sbi-sse: Check ENTRY_PC and ENTRY_ARG attributes after
+    registration
+  riscv: sbi-sse: Test sstatus SIE/SPIE save and restore across SSE
+    events
+  riscv: sbi-sse: Test multi-attribute write error ordering and
+    atomicity
+  riscv: sbi-sse: Test enable/disable state machine error cases
+  riscv: sbi-sse: Test complete no-op when event is enabled but not
+    running
+  riscv: sbi-sse: Test all reserved event ID ranges
+  riscv: sbi-sse: Check that software events are masked at boot on all
+    harts
+  riscv: sbi-sse: Check lower priority handler resume after preemption
+  riscv: sbi-sse: Test resume at a modified sepc value
+
+ lib/riscv/asm/csr.h |   1 +
+ lib/riscv/asm/sbi.h |   1 +
+ lib/riscv/sbi.c     |   5 ++
+ riscv/sbi-asm.S     |  27 ++++++
+ riscv/sbi-sse.c     | 212 +++++++++++++++++++++++++++++++++++++++++++-
+ 5 files changed, 243 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] iommu: Allow hardware MSI regions on unmanaged domains without an MSI cookie
+Author: Jia He <justin.he@arm.com>
+
+When VFIO type1 creates an unmanaged domain for a group with an
+IOMMU_RESV_MSI region, it skips iommu_get_msi_cookie(). Writes to
+that region bypass the IOMMU. On arm64, virtio-iommu can report the
+ITS doorbell as IOMMU_RESV_MSI.
+
+Before commit 06d54f00f3f5 ("iommu: Drop sw_msi from iommu_domain"),
+iommu_dma_prepare_msi() returned success if the domain had no sw_msi
+callback. It now returns -EOPNOTSUPP for this domain because it has
+no cookie. This causes its_irq_domain_alloc() to fail. For the first
+MSI-X vector, msi_handle_pci_fail() turns the error into -ENOSPC,
+which VFIO_DEVICE_SET_IRQS returns to userspace.
+
+Installing a fault handler changes the cookie type from
+IOMMU_COOKIE_NONE to IOMMU_COOKIE_FAULT_HANDLER without setting up
+an MSI mapping. For either cookie type, allow the device to use the
+doorbell address directly only if the domain is unmanaged and the
+address falls within one of the device's IOMMU_RESV_MSI regions.
+
+Fixes: 06d54f00f3f5 ("iommu: Drop sw_msi from iommu_domain")
+Cc: stable@vger.kernel.org
+Signed-off-by: Jia He <justin.he@arm.com>
+---
+I tested VFIO_TYPE1_IOMMU with one MSI-X vector on virtio-net-pci
+in an arm64 KVM guest running v7.4-rc7. With virtio-iommu,
+VFIO_DEVICE_SET_IRQS returned -ENOSPC before the fix and 0 after it.
+
+I also checked the software MSI mapping path (IOMMU_RESV_SW_MSI)
+with SMMUv3. VFIO_DEVICE_SET_IRQS returned 0 with the fix applied.
+
+ drivers/iommu/iommu.c | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 0/8] KVM: arm64: vgic: Rework WFI entry/exit (and a bit more)
+Author: Marc Zyngier <maz@kernel.org>
+
+Justin reported a number of issues in [1], but neither me nor Sascha
+were overly keen on the proposed changes. This series is our take on
+the problems.
+
+Patch #1 Moves the timer handling in the presence of GICv5 to behave
+exactly like the rest of the herd, doing everything on load rather
+than on put.
+
+Patches #2-5 clean up the WFI handling so that it becomes
+understandable, removing a bunch of pointless state tracking in the
+process.
+
+Patches #6-8 finally solve the bugs that Justin reported, allowing a
+vcpu to wake-up from WFI when the GIC becomes enabled from *another*
+vcpu (yeah, that's pretty niche). The nice part is that it uses a
+common infrastructure for this purpose.
+
+The overall result appears to be a bit cleaner, and deals with less
+state (which I always find a desirable outcome).
+
+Justin, I used your proposed test to verify the GICv4 behaviour, but
+it isn't in a shape that would allow merging as is. I'd appreciate it
+if you could rework it so that it is both self-contained and not
+requiring root access.
+
+Thanks,
+
+	M.
+
+[1] https://lore.kernel.org/all/20261213100043.741587-1-justin.he@arm.com
+
+Marc Zyngier (4):
+  KVM: arm64: Disentangle vgic_{put,load}()'s handling of WFI
+  KVM: arm64: vgic-v4: Drop custom tracking of residency
+  KVM: arm64: vgic: use a common KVM_REQ_RELOAD_GIC request
+  KVM: arm64: vgic-v3: Unblock WFI when enabling the distributor
+
+Sascha Bischoff (4):
+  KVM: arm64: Move timer PPI unmasking to GICv3 load on GICv5 hosts
+  KVM: arm64: vgic-v5: Drop the vPE resident shadow state
+  KVM: arm64: Use KVM_REQ_UNBLOCK as WFI exit method
+  KVM: arm64: vgic-v5: Unblock WFI when enabling the IRS
+
+ arch/arm64/include/asm/kvm_host.h  |  3 +-
+ arch/arm64/kvm/arch_timer.c        | 36 ++++++++++++++-------
+ arch/arm64/kvm/arm.c               | 40 +++++++++++------------
+ arch/arm64/kvm/hyp/vgic-v5-sr.c    | 10 +-----
+ arch/arm64/kvm/vgic/vgic-irs-v5.c  |  4 +--
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c |  2 +-
+ arch/arm64/kvm/vgic/vgic-v4.c      |  7 ++--
+ arch/arm64/kvm/vgic/vgic-v5.c      | 18 ++---------
+ arch/arm64/kvm/vgic/vgic.c         | 51 ++++++++++++++++++++++++++++--
+ arch/arm64/kvm/vgic/vgic.h         |  7 ++++
+ drivers/irqchip/irq-gic-v4.c       | 15 ++-------
+ include/kvm/arm_vgic.h             |  3 --
+ include/linux/irqchip/arm-gic-v4.h |  2 --
+ include/linux/irqchip/arm-gic-v5.h |  1 -
+ 14 files changed, 110 insertions(+), 89 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 2/8] KVM: arm64: Disentangle vgic_{put,load}()'s handling of WFI
+Author: Marc Zyngier <maz@kernel.org>
+
+Our handling of WFI is amazingly complicated, with hacks all over
+the place to deal with the fact that we always end-up loading and
+saving the state at least *twice*, due to the way the schedule()
+call nests inside the WFI handler.
+
+Move most of that handling into the vgic_put and vgic_load phases,
+with some added documentation to explain the state machine. This will
+allow some nice cleanups down the line.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/arm.c          | 12 ++++--------
+ arch/arm64/kvm/vgic/vgic-v4.c |  3 ---
+ arch/arm64/kvm/vgic/vgic.c    | 28 ++++++++++++++++++++++++++--
+ arch/arm64/kvm/vgic/vgic.h    |  6 ++++++
+ include/kvm/arm_vgic.h        |  3 ---
+ 5 files changed, 36 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 6/8] KVM: arm64: Use KVM_REQ_UNBLOCK as WFI exit method
+Author: Marc Zyngier <maz@kernel.org>
+
+
+The common halt loop consumes KVM_REQ_UNBLOCK when a vCPU is blocked.
+The request can also arrive after a vCPU has left the halt loop, or
+while it is running. In those cases arm64 leaves the request pending,
+so each pass through the run loop finds work that it cannot clear.
+
+Consume KVM_REQ_UNBLOCK in the normal arm64 request path as well. The
+halt loop still consumes it when the vCPU is blocked, while a running
+vCPU can now make progress after receiving the request.
+
+This can be further used to guarantee that we wake-up from WFI when
+is it necessary to reload the state after enabling the vgic.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/arm.c       |  3 +++
+ arch/arm64/kvm/vgic/vgic.c | 23 +++++++++++++++++++++++
+ arch/arm64/kvm/vgic/vgic.h |  1 +
+ 3 files changed, 27 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 4/8] KVM: arm64: vgic: use a common KVM_REQ_RELOAD_GIC request
+Author: Marc Zyngier <maz@kernel.org>
+
+THere is no reason to use two different requests for reloading GICv4
+and GICv5: the two are mutually exclusive on a given system, and it
+makes some sense to have a common infrastructure for simialr needs.
+
+Kill KVM_REQ_RELOAD_GICv5, rename KVM_REQ_RELOAD_GICv4 to RELOAD_GIC,
+and use that everywhere.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/include/asm/kvm_host.h  |  3 +--
+ arch/arm64/kvm/arm.c               | 25 +++++++++++++------------
+ arch/arm64/kvm/vgic/vgic-irs-v5.c  |  3 +--
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c |  2 +-
+ 4 files changed, 16 insertions(+), 17 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 7/8] KVM: arm64: vgic-v5: Unblock WFI when enabling the IRS
+Author: Marc Zyngier <maz@kernel.org>
+
+
+A vCPU entering WFI while the IRS is disabled does not request a
+doorbell. If another vCPU enables the IRS, the reload request wakes
+the thread, but the halt loop does not treat that request as a reason
+to leave WFI. It can put the vCPU back to sleep without making its vPE
+resident, so subsequent interrupts cannot wake it.
+
+Use the __vgic_reload() primitive to force a reload on all vCPUs, kicking
+them out of WFI is they were there the first place.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 8/8] KVM: arm64: vgic-v3: Unblock WFI when enabling the distributor
+Author: Marc Zyngier <maz@kernel.org>
+
+Similarly to what is being done for GICv5, wake-up from WFI when
+the distributor becomes enabled, reloading the state as needed.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 5/8] KVM: arm64: vgic-v5: Drop the vPE resident shadow state
+Author: Marc Zyngier <maz@kernel.org>
+
+
+The WFI path now pairs one VGIC put with one load and skips VGIC work
+in scheduler callbacks while the vCPU is blocked. The resident flag
+only guarded against the duplicate WFI operations that this removes.
+
+Drop the flag and perform each load and put requested by the caller.
+If making a vPE resident fails, the vCPU can still reach vcpu_put().
+Use the fault bit already saved from ICH_CONTEXTR_EL2 to avoid saving
+state from a vPE that never became resident. Keep the barrier that
+publishes the doorbell state clear before making the vPE nonresident.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/hyp/vgic-v5-sr.c    | 10 +---------
+ arch/arm64/kvm/vgic/vgic-v5.c      | 18 ++----------------
+ include/linux/irqchip/arm-gic-v5.h |  1 -
+ 3 files changed, 3 insertions(+), 26 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 3/8] KVM: arm64: vgic-v4: Drop custom tracking of residency
+Author: Marc Zyngier <maz@kernel.org>
+
+Now that we can reliably rely on the global WFI handling to only
+call into the vgic backend code when strictly required, drop the
+custom tracking of residency, as it has become pretty useless.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/vgic/vgic-v4.c      |  4 ++--
+ drivers/irqchip/irq-gic-v4.c       | 15 ++-------------
+ include/linux/irqchip/arm-gic-v4.h |  2 --
+ 3 files changed, 4 insertions(+), 17 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 1/8] KVM: arm64: Move timer PPI unmasking to GICv3 load on GICv5 hosts
+Author: Marc Zyngier <maz@kernel.org>
+
+
+KVM masks host delivery of the timer PPIs when it loads a vCPU on a
+vGICv5 platform so that the timers can signal the guest directly using
+DVI. It unmasks the PPIs when putting the vCPU, which can take the IRQ
+descriptor lock while the scheduler holds the runqueue lock. Lockdep
+can combine this with the opposite dependency from a device IRQ's
+affinity notifier because the two descriptors share a lock class.
+
+The guest's hardware timers are already disabled in timer_save_state()
+and the host uses a separate PPI for its timer. Therefore, we can
+leave the guest timer PPIs masked on vGICv5 put.
+
+A GICv3 guest on the same host needs its timer PPIs enabled for host
+delivery, and thus we unmask them again when entering a vGICv3-based
+guest. The existing Active update leaves the Enable bit alone, so
+unmask each PPI after restoring its Active state on GICv3 vCPU load.
+This removes the timer descriptor lock acquisition from schedule-out.
+
+Fixes: 9491c63b6cd7 ("KVM: arm64: gic-v5: Enlighten arch timer for GICv5")
+Reported-by: Jia He <justin.he@arm.com>
+Link: https://lore.kernel.org/all/AS2PR08MB97869EA200D80B59F3939235F75F2@AS2PR08MB9786.eurprd08.prod.outlook.com/
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/arch_timer.c | 36 ++++++++++++++++++++++++------------
+ 1 file changed, 24 insertions(+), 12 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2] KVM: x86: Document that MSR_IA32_TSC_DEADLINE can't
+Author: Ahmed Abdelfattah via B4 Relay <devnull+me.ahmedabdelfattah.dev@kernel.org>
+
+
+KVM handles guest writes to MSR_IA32_TSC_DEADLINE in the WRMSR fastpath
+without consulting the userspace MSR filter, so a filter that denies
+writes to the MSR is honored only when the write takes the full WRMSR
+path, e.g. when it comes from L2 or is emulated.
+
+Rather than add a filter lookup to the fastpath, document that filtering
+MSR_IA32_TSC_DEADLINE is unsupported when the local APIC is emulated
+in-kernel and TSC deadline mode is advertised to the guest, next to the
+existing note for x2APIC MSRs.  In that configuration the timer is
+emulated by KVM, and userspace that doesn't want the guest to use it
+can leave TSC deadline mode out of the guest's CPUID.
+
+Suggested-by: Sean Christopherson <seanjc@google.com>
+Link: https://lore.kernel.org/all/ayPosHeWqK0erOzy@seanjc-mac.roam.internal
+Signed-off-by: Ahmed Abdelfattah <me@ahmedabdelfattah.dev>
+---
+Changes in v2:
+- Drop the fastpath change and its selftest, and document the
+  restriction instead, as suggested by Sean.
+- Link to v1: https://patch.msgid.link/20261217-kvm-msr-filter-fastpath-v1-0-0b71a18a249b@ahmedabdelfattah.dev
+---
+ Documentation/virt/kvm/api.rst | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: selftests: arm64: Test pre-fault -EINTR and 32-bit EL1 SEA before first run
+Author: Jia He <justin.he@arm.com>
+
+Extend nv_pre_fault_memory_test with two cases before the first KVM_RUN:
+
+- KVM_PRE_FAULT_MEMORY with a pending SIGALRM (including before SVE
+  finalisation), checking that -EINTR leaves range.gpa and range.size
+  unchanged and the vCPU usable afterwards.
+- KVM_SET_VCPU_EVENTS injecting an SEA on a 32-bit EL1 vCPU, checking
+  that the AArch32 data abort is committed instead of dropped under VHE
+  or nVHE, and that all-zero events remain a no-op on a separate vCPU.
+
+Suggested-by: Fuad Tabba <fuad.tabba@linux.dev>
+Signed-off-by: Jia He <justin.he@arm.com>
+---
+Tested on:
+- Neoverse-N2 (VHE, SVE): EL1 -EINTR hit; pre-finalisation SVE -EINTR
+  window missed (skipped).
+- QEMU TCG (VHE and nVHE, AArch32 EL1, SVE): EL1 -EINTR, pre-finalisation
+  SVE -EINTR, and 32-bit SEA all hit and pass.
+Based on kvmarm-fixes-7.4-4.
+
+ .../kvm/arm64/nv_pre_fault_memory_test.c      | 198 +++++++++++++++++-
+ 1 file changed, 197 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH] LoongArch: KVM: Don't write emulation results to $r0
+Author: Haichen Wu <970308389@qq.com>
+
+The LoongArch register $r0 always reads as zero and writes to it are
+discarded. KVM does not follow this when it emulates an instruction: the
+results of CPUCFG, CSR, IOCSR and MMIO read emulation are stored in
+vcpu->arch.gprs[rd] even if rd is 0.
+
+The guest entry code does not load $r0 from gprs[0], so the guest still
+reads zero from the real register. But gprs[0] keeps the stale value,
+because nothing clears it except KVM_SET_REGS, and KVM uses it as the
+operand of the instructions it emulates later. For example, after
+"ld.w $zero" from an emulated device, "st.w $zero" to a device writes
+the old load result instead of 0.
+
+This was seen with a clang-built Android guest kernel on QEMU. Tracing on
+the host showed the virtio-pci driver executing "st.w $zero" to select
+feature word 0, while KVM passed non-zero values such as 0x21 to QEMU.
+The driver then read the wrong feature bits, and virtio-gpu came up
+without 3D support. A load into $zero is what a compiler may generate
+for a readl() whose result is not used.
+
+Discard writes to $r0 in kvm_write_reg(), and use it for all registers
+written by instruction emulation.
+
+RISC-V had the same problem with MMIO loads, see commit d8538f942fd1
+("RISC-V: KVM: Don't write MMIO load result to x0").
+
+Tested on a Loongson-3A6000 host running mainline after v7.4-rc7, with a
+small test that uses the KVM API directly: all four paths fail without
+this patch and pass with it. An Android guest still boots and works.
+
+The problem was analysed, and this patch and the test were written, with
+the help of an AI assistant (Claude Opus 5.5).
+
+Fixes: da50f5a693ff ("LoongArch: KVM: Implement handle csr exception")
+Fixes: 81efe043a351 ("LoongArch: KVM: Implement handle iocsr exception")
+Fixes: 13c82f5e6e50 ("LoongArch: KVM: Implement handle gspr exception")
+Fixes: d5b65882d57c ("LoongArch: KVM: Implement handle mmio exception")
+Cc: stable@vger.kernel.org
+Signed-off-by: Haichen Wu <970308389@qq.com>
+---
+ arch/loongarch/include/asm/kvm_vcpu.h |  4 ++-
+ arch/loongarch/kvm/exit.c             | 40 +++++++++++++--------------
+ 2 files changed, 23 insertions(+), 21 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 5/5] KVM: arm64: vgic-v5: Read the VM id after the init
+Author: Dan Carpenter <dan@pereq.eu>
+
+This is a correctness fix and not a real life fix.
+
+The vgic_v5_irs_save_ists() function has a race condition because it
+reads the VM id before it takes kvm->lock and config_lock and checks
+vgic_initialized().  A VMM could race KVM_GET_DEVICE_ATTR against
+setting KVM_DEV_ARM_VGIC_CTRL_INIT.  The vm_id would be read as 0xffff,
+but then the other thread finishes the init and vgic_initialized()
+returns true.
+
+A VMM which does this gets what it deserves.  But the bug is also easy
+to fix by only reading the vm_id after the vgic_initialized() check has
+passed.
+
+Fixes: f9846846c4df ("KVM: arm64: gic-v5: Implement save/restore mechanisms for ISTs")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-v5.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 4/5] KVM: arm64: selftests: Update the mixed REDIST_REGION
+Author: Dan Carpenter <dan@pereq.eu>
+
+This selftest checks for bugs where we mix the old
+KVM_VGIC_V3_ADDR_TYPE_REDIST and new KVM_VGIC_V3_ADDR_TYPE_REDIST_REGION
+redistributors.  It registers a REDIST region first followed by a
+REDIST_REGION, but it uses index 0, which is rejected by the index check,
+not the mixing check.  Add a REDIST_REGION with index 1.
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ tools/testing/selftests/kvm/arm64/vgic_init.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 3/5] KVM: arm64: vgic-v3: Reject REDIST_REGION after a
+Author: Dan Carpenter <dan@pereq.eu>
+
+A VMM places the GICv3 redistributors in one of two ways:
+
+Old: KVM_VGIC_V3_ADDR_TYPE_REDIST
+New: KVM_VGIC_V3_ADDR_TYPE_REDIST_REGION
+
+They are described in Documentation/virt/kvm/devices/arm-vgic-v3.rst.
+It is not allowed to use both ways and vgic_v3_alloc_redist_region() has
+a check to enforce this but it is not strict enough.
+
+	/* Don't mix single region and discrete redist regions */
+	if (!count && rdreg->count)
+		return -EINVAL;
+
+For the old style REDIST, count is zero, and for the new style
+REDIST_REGION, count is non-zero.  The rdreg is the region the VMM
+registered before this one.  The check rejects a REDIST registered
+after a REDIST_REGION.  (Really, only one REDIST is allowed and the
+next if statement rejects a REDIST registered after anything).  But
+what the check leaves out is that a VMM could register a REDIST first
+and then REDIST_REGIONs after that.
+
+Add another clause to the if statement to reject REDIST_REGIONs
+registered after a REDIST.  "(count && !rdreg->count)".
+
+No VMMs actually do this so this doesn't have any effect on real life.
+It's just a correctness issue.
+
+Fixes: d9b201e99c61 ("KVM: arm64: vgic-v3: Fix some error codes when setting RDIST base")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 2/5] KVM: arm64: vgic: Don't lower max_vcpus when
+Author: Dan Carpenter <dan@pereq.eu>
+
+The kvm_vgic_create() function updates kvm->max_vcpus at the start
+of the function but doesn't reset it back to the original value on
+any error paths.
+
+I'm going to go out on a limb here and say that I suspect most VMMs
+will give up if KVM_CREATE_DEVICE fails instead of continuing to try
+use the bogus VM.  Thus, this has very limited impact on real life.
+However our internal model is a special kind of stupid and will keep
+doing stuff.  ;)
+
+Delay setting the ->max_vcpus until the end of the function.
+
+Fixes: 3caa2d8c3b2d ("arm/arm64: KVM: make the maximum number of vCPUs a per-VM value")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-init.c | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 1/5] KVM: arm64: vgic-its: Reset ->vgic_its_base on error
+Author: Dan Carpenter <dan@pereq.eu>
+
+The ->vgic_its_base address is supposed to be VGIC_ADDR_UNDEF until
+we have a usable ITS device.  Reset it back to VGIC_ADDR_UNDEF if there
+was an error during setup.
+
+Fixes: 30e1b684f0af ("KVM: arm/arm64: Register ITS iodev when setting base address")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-its.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 0/5] KVM: arm64: vgic: Fix some minor vgic initialization
+Author: Dan Carpenter <dan@pereq.eu>
+
+These are minor bugs that affect vgic initialization.  They come
+from our formal analysis at Pereq.  I don't think any of them have any
+effect on real life, but they're hopefully easy to review.
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+Dan Carpenter (5):
+      KVM: arm64: vgic-its: Reset ->vgic_its_base on error path
+      KVM: arm64: vgic: Don't lower max_vcpus when kvm_vgic_create() fails
+      KVM: arm64: vgic-v3: Reject REDIST_REGION after a legacy REDIST address
+      KVM: arm64: selftests: Update the mixed REDIST_REGION and REDIST test
+      KVM: arm64: vgic-v5: Read the VM id after the init check when saving ISTs
+
+ arch/arm64/kvm/vgic/vgic-init.c               | 13 ++++++++-----
+ arch/arm64/kvm/vgic/vgic-its.c                |  2 ++
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c            |  2 +-
+ arch/arm64/kvm/vgic/vgic-v5.c                 |  4 +++-
+ tools/testing/selftests/kvm/arm64/vgic_init.c |  6 ++++++
+ 5 files changed, 20 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 00/11] TDX: Stop auto-generating the global metadata code
+Author: Chao Gao <chao.gao@intel.com>
+
+This series cleans up the TDX global metadata code. It has two goals:
+
+1. Replace the generated code with a table-driven metadata reader.
+
+2. Make the existing code easier to read and maintain, and simplify
+adding new metadata fields.
+
+The feedback on v4 was about style and small nits. Besides addressing
+the feedback, I did a self-review to apply what I learnt from recent tip
+tree work. In particular, the changelogs are shorter, and v4's patch 7
+is split into patches 7 and 8 to make the changelogs easier to write and
+the patches easier to review.
+
+Patch 8 could be split further into three patches, which rename the
+parameter, make the loops return on the first error and unroll the inner
+loop. But all of these changes rewrite the same few lines of one small
+function. To me, splitting it further does not have much benefit.
+
+9 of the 11 patches now have Reviewed-by tags. The other two, patches 7
+and 8, have no tags after the split. TDX developers, please take a look
+at them.
+
+Changes since v4:
+=================
+- Patch 1: Rename _type to _class in FIELD_MAP() [Binbin]
+- Patch 4: Rename dpamt_mappings to tdmr_dpamt_mappings [Binbin]
+- Patch 8: Keep the two CPUID loops and their bounds checks separate
+- Patch 9: Reword "harmless" to "not fatal" [Yilun]
+- Patches 9 and 10: Swap their order. Patch 10 now also moves
+  get_tdx_sys_info_td_conf(), which stays in tdx_global_metadata.c
+  until then
+- Patch 11: Also check the field IDs of the CPUID arrays [Binbin]
+- Drop the AI usage line from the changelogs [Dave]
+- Collect Reviewed-by tags from Binbin and Yilun
+- v4: https://lore.kernel.org/kvm/20261012094754.27702-1-chao.gao@intel.com/
+
+Problem & Solution
+==================
+
+The TDX module reports its capabilities and limits through a set of global
+metadata fields, each read using a 64-bit field ID via TDH.SYS.RD. The
+fields are grouped into classes, and the kernel mirrors each class it
+needs in a sub-structure of struct tdx_sys_info.
+
+Both those structures and the code that fills them were generated by an
+out-of-tree script from a JSON file.
+
+The script was not the first approach.  Kai's first attempt paired each
+field ID with its destination C member in a table and walked the table in a
+loop to read every field.  Two pieces of feedback on it drove everything
+that followed [1]:
+
+  1. Compile-time type checking. Metadata fields have different sizes (u16
+     and u64), so a common helper takes a void * and a size instead of
+     a typed destination.
+
+  2. The check that a field ID's encoded size matches its destination
+     member ran at runtime, although both sizes are known at build time.
+
+The discussion did not converge after several rounds of review. Dave noted
+that, despite the void *, the size check provides the safety that matters:
+it catches mismatched field and member widths [2]. That left one problem:
+moving the size check from runtime to build time.
+
+Before that was settled, the direction shifted to generating the code with a
+script. At the time, the TDX ABI definitions were published as JSON, so
+checking a field ID required consulting a machine-readable file by hand.
+The script parsed the JSON and generated both the structures and their
+readers [3]. Generation also made the size/type check unnecessary. The
+field IDs and destination members came from the same input, so a mismatch
+could only result from a bug in the script, which is less likely than a
+mistake in hand-written code.
+
+Dave concluded that the JSON experiment had failed [4] for two reasons:
+
+  1. The JSON file is not stable. The CPUID config arrays here were once
+     sized for a maximum of 32 entries, which has since increased to 128 [5].
+
+  2. The JSON file is not authoritative enough to write code from by itself.
+
+TDX ABI definitions are now available in human-readable PDF specifications
+[6]. So, stop relying on the out-of-tree script and maintain the code by
+hand.
+
+Yilun later proposed a single table whose entries carry the offset and size
+of each mapped member in struct tdx_sys_info [7]. That design does not
+cover the new handoff metadata because it is not cached in
+struct tdx_sys_info.
+
+This series gives every class its own table: each entry pairs a field ID
+with the member that holds it, and a loop walks the table. This also covers
+handoff metadata, which is read into a local structure rather than into
+struct tdx_sys_info.
+
+The common reader still takes a void *, but each mapping verifies at build
+time that the destination member size matches the size encoded in the field
+ID. A field/member width mismatch therefore fails the build.
+
+AI usage
+========
+
+I used LLM tools to review the patches and refine the wording of the cover
+letter and changelogs from my drafts.
+
+Testing
+=======
+Built each patch individually and successfully launched TDs.
+
+[1]: https://lore.kernel.org/kvm/66b16121c48f4_4fc729424@dwillia2-xfh.jf.intel.com.notmuch/
+[2]: https://lore.kernel.org/kvm/c3b1e743-6d34-49ce-8e60-a41038f27c61@intel.com/
+[3]: https://lore.kernel.org/kvm/f25673ea-08c5-474b-a841-095656820b67@intel.com/
+[4]: https://lore.kernel.org/kvm/1e7bcbad-eb26-44b7-97ca-88ab53467212@intel.com/
+[5]: https://lore.kernel.org/lkml/55f97ca1-8f32-4e33-96fb-d82ed2109f9a@intel.com/
+[6]: https://www.intel.com/content/www/us/en/content-details/865803/abi-definitions-for-intel-tdx.html
+[7]: https://lore.kernel.org/kvm/20251202050844.2520762-4-yilun.xu@linux.intel.com/
+
+Chao Gao (11):
+  x86/virt/tdx: Add a helper to read a table of metadata fields
+  x86/virt/tdx: Convert the version metadata reader
+  x86/virt/tdx: Convert the features metadata reader
+  x86/virt/tdx: Convert the tdmr metadata reader
+  x86/virt/tdx: Convert the td_ctrl metadata reader
+  x86/virt/tdx: Convert the handoff metadata reader
+  x86/virt/tdx: Convert the td_conf metadata reader
+  x86/virt/tdx: Simplify reading the CPUID arrays
+  x86/virt/tdx: Use early returns in get_tdx_sys_info()
+  x86/virt/tdx: Remove tdx_global_metadata.c
+  x86/virt/tdx: Verify structure member sizes against metadata field IDs
+
+ arch/x86/virt/vmx/tdx/tdx.c                 | 189 +++++++++++++++++++-
+ arch/x86/virt/vmx/tdx/tdx.h                 |  52 ++++++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 154 ----------------
+ 3 files changed, 238 insertions(+), 157 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 05/11] x86/virt/tdx: Convert the td_ctrl metadata reader
+Author: Chao Gao <chao.gao@intel.com>
+
+Continue converting the metadata readers to the table-driven helper.
+
+Add a mapping table for the 'struct tdx_sys_info_td_ctrl' and walk
+the table to read all its fields.
+
+Annotate the table as __initconst as it is referenced only during init.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+- Collect Reviewed-by tags [Binbin, Yilun]
+- Shorten the changelog
+---
+ arch/x86/virt/vmx/tdx/tdx.c                 |  6 ++++++
+ arch/x86/virt/vmx/tdx/tdx.h                 |  5 +++++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 17 +----------------
+ 3 files changed, 12 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 04/11] x86/virt/tdx: Convert the tdmr metadata reader
+Author: Chao Gao <chao.gao@intel.com>
+
+Continue converting the metadata readers to the table-driven helper.
+
+The tdmr metadata has two readers: one for the fields that are always
+present, and one for the fields that exist only when the module supports
+Dynamic PAMT.
+
+Add a mapping table for each reader and walk the tables in place of the
+readers.
+
+Annotate both tables as __initconst since they are referenced only during
+init.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+- s/dpamt_mappings/tdmr_dpamt_mappings [Binbin]
+- Collect Reviewed-by tags [Binbin, Yilun]
+- Shorten the changelog
+---
+ arch/x86/virt/vmx/tdx/tdx.c                 | 14 +++++++++
+ arch/x86/virt/vmx/tdx/tdx.h                 |  8 +++++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 35 ++-------------------
+ 3 files changed, 24 insertions(+), 33 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 11/11] x86/virt/tdx: Verify structure member sizes against metadata field IDs
+Author: Chao Gao <chao.gao@intel.com>
+
+Bits 33:32 of a metadata field ID encode the size of the field.
+TDH.SYS.RD returns every field as a u64, and the table-driven reader
+copies as many bytes into the structure member as the member is wide.
+
+The size encoded in the field ID is never checked against the member
+size, so a mismatch goes unnoticed. For example, a u32 member for a
+64-bit field silently stores only the low 4 bytes.
+
+Add a build-time check which compares the encoded size against the
+member size. BUILD_BUG_ON() cannot be used in a structure initializer,
+so add the zero result of BUILD_BUG_ON_ZERO() to the .size initializer
+in FIELD_MAP().
+
+The CPUID arrays are not read via FIELD_MAP(), so open-code the check
+for them.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+- Check the CPUID array field IDs too, as they are not read via
+FIELD_MAP() [Binbin]
+- Collect Reviewed-by tags [Binbin, Yilun]
+
+An alternative would be to leave the size bits out of the field ID
+definitions and construct the IDs from the member sizes, which makes a
+mismatch impossible. But the TDX module ABI definitions list the full field
+IDs, and definitions with the size bits stripped would match nothing in the
+docs, making them harder to verify. Keep the IDs exactly as documented and
+check the size they encode against the C type instead.
+---
+ arch/x86/virt/vmx/tdx/tdx.c | 19 ++++++++++++++++++-
+ arch/x86/virt/vmx/tdx/tdx.h | 13 +++++++++++++
+ 2 files changed, 31 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 01/11] x86/virt/tdx: Add a helper to read a table of metadata fields
+Author: Chao Gao <chao.gao@intel.com>
+
+The metadata field readers get_tdx_sys_info_<class>() in
+tdx_global_metadata.c were generated by an out-of-tree script. That has
+not worked out: the JSON file they were generated from is neither stable
+nor authoritative enough [1]. The goal now is to maintain the readers by
+hand and to establish one standard way of adding a metadata field.
+
+Take get_tdx_sys_info_version() as an example:
+
+      if (!ret && !(ret = read_sys_metadata_field(0x0800000100000003, &val)))
+              sysinfo_version->minor_version = val;
+      if (!ret && !(ret = read_sys_metadata_field(0x0800000100000004, &val)))
+              sysinfo_version->major_version = val;
+      if (!ret && !(ret = read_sys_metadata_field(0x0800000100000005, &val)))
+              sysinfo_version->update_version = val;
+
+The read-check-store sequence repeats once per field, and an error does
+not return. Instead, each read first checks ret for an earlier failure.
+
+Both can be avoided because each reader fills the members of a single
+structure. A field can thus be described by its ID plus the offset and
+size of the member that receives its value, and one loop can read a
+whole table of such entries, returning on the first error.
+
+Prepare to convert the metadata readers to the table-driven approach.
+Add 'struct field_mapping' for the table entries, FIELD_MAP() to build
+one, and a helper to walk a table. Annotate the helper __maybe_unused
+as there is no caller right now.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Nikolay Borisov <nik.borisov@suse.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+Link: https://lore.kernel.org/kvm/1e7bcbad-eb26-44b7-97ca-88ab53467212@intel.com/ # [1]
+---
+v5:
+ - Rename _type to _class in FIELD_MAP() [Binbin]
+ - Collect Reviewed-by tags [Binbin, Yilun]
+ - Rework the changelog
+---
+ arch/x86/virt/vmx/tdx/tdx.c | 42 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v5 10/11] x86/virt/tdx: Remove tdx_global_metadata.c
+Author: Chao Gao <chao.gao@intel.com>
+
+tdx_global_metadata.c holds the metadata readers which were generated
+by a script. They were kept in a separate file so that the script output
+could replace the file as a whole. The file cannot be compiled on its
+own, so tdx.c #includes it.
+
+The readers are maintained by hand now, so there is no reason to keep
+them in a separate file, let alone one which is #included into tdx.c.
+
+Move the two remaining functions verbatim into tdx.c and remove the file.
+
+No functional change.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+- Also move get_tdx_sys_info_td_conf(), which now stays in the file
+until this patch
+- Collect Reviewed-by tags [Binbin, Yilun]
+---
+ arch/x86/virt/vmx/tdx/tdx.c                 | 83 ++++++++++++++++++-
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 91 ---------------------
+ 2 files changed, 82 insertions(+), 92 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 09/11] x86/virt/tdx: Use early returns in get_tdx_sys_info()
+Author: Chao Gao <chao.gao@intel.com>
+
+get_tdx_sys_info() chains the metadata reads with:
+
+	ret = ret ?: read_sys_metadata_table(...);
+
+That's an artifact of the script which generated the function. The
+function is maintained by hand now, so convert it to plain early
+returns.
+
+Print the module version only after its metadata has been read
+successfully. Previously, pr_info() printed a partially read or all-zero
+version when the version read fails. That was not fatal, but once every
+other read returns on error, a print after a failed read would look like
+a bug.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+- Move this patch before removing tdx_global_metadata.c
+- Collect Reviewed-by tags [Binbin, Yilun]
+- Shorten the changelog
+---
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 32 +++++++++++++++------
+ 1 file changed, 24 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 08/11] x86/virt/tdx: Simplify reading the CPUID arrays
+Author: Chao Gao <chao.gao@intel.com>
+
+The loops that read the CPUID arrays were generated by a script. They
+check 'ret' before each read instead of returning on error, and their
+lines are very long, up to 107 columns.
+
+Simplify the loops to return on the first error. Also shorten the lines
+by unrolling the inner loop and renaming the function parameter from
+sysinfo_td_conf to td_conf.
+
+While at it, name the two base field IDs.
+
+No functional change.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+---
+v5:
+- New patch, split out of the td_conf conversion
+- Don't merge loops or bounds check
+- Shorten the comment above the CPUID loops
+---
+ arch/x86/virt/vmx/tdx/tdx.h                 |  2 ++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 40 ++++++++++++++-------
+ 2 files changed, 29 insertions(+), 13 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 07/11] x86/virt/tdx: Convert the td_conf metadata reader
+Author: Chao Gao <chao.gao@intel.com>
+
+Continue converting the metadata readers to the table-driven helper.
+
+The 'struct tdx_sys_info_td_conf' has several scalar fields plus two
+CPUID arrays. The arrays have a fixed capacity, but the number of
+entries to read is variable and reported by the num_cpuid_config field.
+A mapping table reads a fixed set of fields, so it cannot read the
+arrays.
+
+Add a mapping table for the scalar fields and walk the table to read
+them. Leave the arrays as they are.
+
+Annotate the table as __initconst as it is referenced only during init.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+---
+v5:
+- Move the CPUID array rework into the next patch
+- Drop Binbin's and Yilun's Reviewed-by tags due to the split
+- Shorten the changelog
+---
+ arch/x86/virt/vmx/tdx/tdx.c                 |  9 +++++++++
+ arch/x86/virt/vmx/tdx/tdx.h                 |  8 ++++++++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 18 +++++-------------
+ 3 files changed, 22 insertions(+), 13 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 06/11] x86/virt/tdx: Convert the handoff metadata reader
+Author: Chao Gao <chao.gao@intel.com>
+
+Continue converting the metadata readers to the table-driven helper.
+
+Add a mapping table for the 'struct tdx_sys_info_handoff' and walk
+the table to read all its fields.
+
+Even though the structure has only one field, add a table anyway for
+symmetry with the other classes. Adding a field later then becomes a
+one-line change.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+- Collect Reviewed-by tags [Binbin, Yilun]
+- Explain why a table is used for a single-member structure
+---
+ arch/x86/virt/vmx/tdx/tdx.c                 |  6 +++++-
+ arch/x86/virt/vmx/tdx/tdx.h                 |  3 +++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 13 -------------
+ 3 files changed, 8 insertions(+), 14 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 03/11] x86/virt/tdx: Convert the features metadata reader
+Author: Chao Gao <chao.gao@intel.com>
+
+Continue converting the metadata readers to the table-driven helper.
+
+Add a mapping table for the 'struct tdx_sys_info_features' and walk
+the table to read all its fields.
+
+Even though the structure has only one field, add a table anyway for
+symmetry with the other classes. Adding a field later then becomes a
+one-line change.
+
+Annotate the table as __initconst as it is referenced only during init.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+- Collect Reviewed-by tags [Binbin, Yilun]
+- Shorten the changelog
+---
+ arch/x86/virt/vmx/tdx/tdx.c                 |  4 ++++
+ arch/x86/virt/vmx/tdx/tdx.h                 |  3 +++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 13 +------------
+ 3 files changed, 8 insertions(+), 12 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 02/11] x86/virt/tdx: Convert the version metadata reader
+Author: Chao Gao <chao.gao@intel.com>
+
+Start converting the metadata readers to the table-driven helper.
+
+Add a mapping table for the 'struct tdx_sys_info_version' and walk
+the table to read all fields.
+
+Use named constants for the field IDs instead of magic numbers.
+
+Drop __maybe_unused now that the helper has its first user.
+
+Signed-off-by: Chao Gao <chao.gao@intel.com>
+Reviewed-by: Rick Edgecombe <rick.p.edgecombe@intel.com>
+Reviewed-by: Binbin Wu <binbin.wu@linux.intel.com>
+Reviewed-by: Xu Yilun <yilun.xu@linux.intel.com>
+---
+v5:
+   - Collect Reviewed-by tags [Binbin, Yilun]
+   - Rework the changelog
+---
+ arch/x86/virt/vmx/tdx/tdx.c                 | 12 +++++++++---
+ arch/x86/virt/vmx/tdx/tdx.h                 | 10 ++++++++++
+ arch/x86/virt/vmx/tdx/tdx_global_metadata.c | 17 +----------------
+ 3 files changed, 20 insertions(+), 19 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: x86: Validate LAPIC state before applying it
+Author: Zheng Shuhao <viennaoffh@gmail.com>
+
+kvm_apic_set_state() applies restore side effects before validating the
+userspace-supplied LAPIC state.
+
+When KVM_X2APIC_API_USE_32BIT_IDS is enabled, a LAPIC state with an
+APIC ID that does not match the vCPU is rejected with -EINVAL.
+However, kvm_apic_set_state() currently calls
+apicv_pre_state_restore() and updates SPIV before this validation.
+
+On VMX, apicv_pre_state_restore() clears the posted-interrupt
+descriptor state. The SPIV update is also observable through a later
+KVM_GET_LAPIC. Thus, a rejected KVM_SET_LAPIC request can still modify
+LAPIC state.
+
+Validate and fix up the supplied state before applying restore
+side effects. A rejected LAPIC state then leaves SPIV and the
+posted-interrupt state unchanged.
+
+Testing:
+Built tests/kvm-p6-lapic-invalid-set.c with:
+
+  gcc -Wall -Wextra -Werror -O2 \
+      -o kvm-p6-lapic-invalid-set \
+      tests/kvm-p6-lapic-invalid-set.c
+
+Ran the reproducer five times on the unpatched
+6.18.54.1-microsoft-standard-WSL2 kernel. All five runs reported:
+
+  P6_REPRODUCED: invalid KVM_SET_LAPIC changed SPIV: 0xff -> 0x1ff
+
+The reproducer confirms that the rejected ioctl returns EINVAL but
+still changes SPIV. It does not directly inspect the VMX
+posted-interrupt descriptor or demonstrate a lost posted interrupt.
+
+Signed-off-by: Zheng Shuhao <viennaoffh@gmail.com>
+---
+ arch/x86/kvm/lapic.c | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From 7c5096108a to cd1dca07f5
+KVM mailing list update from 7c5096108a to cd1dca07f5
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     17 arm.com
+     14 kernel.org
+      6 pereq.eu
+      4 rsg.ci.i.u-tokyo.ac.jp
+
+Top 15 contributors (Based on Email Body)
+
+     15  Sascha Bischoff <sascha.bischoff@arm.com>
+      8  Oliver Upton <oupton@kernel.org>
+      6  Dan Carpenter <dan@pereq.eu>
+      5  Marc Zyngier <maz@kernel.org>
+      4  Akihiko Odaki <odaki@rsg.ci.i.u-tokyo.ac.jp>
+      1  Kees Cook <kees@kernel.org>
+      1  Kajetan Puchalski <kajetan.puchalski@arm.com>
+      1  Jia He <justin.he@arm.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+[PATCH] ubsan: Allow sanitizers to warn when UBSAN_TRAP is enabled
+Author: Kees Cook <kees@kernel.org>
+
+UBSAN_TRAP applies to every enabled sanitizer. A kernel that wants
+out-of-bounds array accesses to trap therefore has to either trap on
+every other sanitizer too, or give up their warnings by disabling them.
+Bit-shift overflows, for example, are often harmless, but are still
+worth knowing about.
+
+Add UBSAN_BOUNDS_WARN, UBSAN_SHIFT_WARN, UBSAN_DIV_ZERO_WARN,
+UBSAN_BOOL_WARN, and UBSAN_ENUM_WARN, which make these sanitizers warn
+instead of trap. They default to off, so UBSAN_TRAP keeps trapping on
+everything unless asked otherwise. hardening.config keeps array bounds
+trapping, and LKDTM expects its array bounds tests to survive with
+UBSAN_BOUNDS_WARN.
+
+Build the reporting functions whenever at least one sanitizer warns.
+KVM's hypervisor code at EL2 on arm64 can't call them, so have it trap
+on every enabled sanitizer. UBSAN_BOUNDS_WARN disables
+UBSAN_LOCAL_BOUNDS there as well.
+
+Tested on x86 with Clang 23 and GCC 13: in QEMU, lib/test_ubsan.c and
+LKDTM's ARRAY_BOUNDS, FAM_BOUNDS, and PTR_BOUNDS warn or trap as
+configured. On arm64, only built with Clang 23: the EL2 object traps and
+calls no reporting function.
+
+Written with an LLM's help.
+
+Signed-off-by: Kees Cook <kees@kernel.org>
+---
+The other sanitizers get no such option: nothing can go on after
+UBSAN_UNREACHABLE, UBSAN_ALIGNMENT already excludes UBSAN_TRAP, and
+UBSAN_INTEGER_WRAP is still marked BROKEN.
+
+ arch/arm64/kvm/hyp/nvhe/Makefile |  1 +
+ drivers/misc/lkdtm/bugs.c        | 24 ++++++++------
+ include/linux/sched.h            |  2 +-
+ kernel/configs/hardening.config  |  1 +
+ lib/Kconfig.ubsan                | 56 +++++++++++++++++++++++++++++++-
+ lib/ubsan.c                      |  4 +--
+ scripts/Makefile.ubsan           |  7 ++++
+ 7 files changed, 81 insertions(+), 14 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2] KVM: arm64: nv: Sanitize CPTR_EL2
+Author: Kajetan Puchalski <kajetan.puchalski@arm.com>
+
+Accesses to CPTR_EL2 are not RES0/RES1 sanitised, meaning that e.g. a
+guest writing to a field which should be RES0 due to a particular
+feature not being exposed by the host can observe the write taking
+effect as if the feature was exposed. Specifically, on a system with
+FEAT_AMUv1 implemented on the host but not exposed by KVM, the guest can
+still use CPTR_EL2.TAM and receive vEL2 traps of AMU register accesses
+instead of receiving injected undefined register exceptions.
+
+Move CPTR_EL2 to sanitised regs, apply the correct RES0 and RES1 masks
+depending on the VHE layout, and apply the masks in the
+vcpu_[read|write]_sys_reg fast path to ensure correct guest behaviour.
+
+Fixes: e19d533126ac ("KVM: arm64: nv: Add trap description for CPTR_EL2")
+Signed-off-by: Kajetan Puchalski <kajetan.puchalski@arm.com>
+---
+
+Since v1: https://lore.kernel.org/kvmarm/20261217164615.1019886-2-kajetan.puchalski@arm.com/
+
+* Reworked RES mask construction to use the proper FEAT_MAP machinery
+* Included applying the mask in vcpu_read_sys_reg
+
+---
+ arch/arm64/include/asm/kvm_arm.h  |  1 +
+ arch/arm64/include/asm/kvm_host.h |  2 +-
+ arch/arm64/kvm/config.c           | 35 +++++++++++++++++++++++++++++++
+ arch/arm64/kvm/nested.c           |  4 ++++
+ arch/arm64/kvm/sys_regs.c         |  4 +++-
+ 5 files changed, 44 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 10/10] KVM: selftests: Check irqfd resampling capability
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+Userspace can use the VM's KVM_CAP_IRQFD_RESAMPLE result as soon
+as it creates a VGICv5. If KVM only changes the result during VGIC
+initialisation, userspace can still select a resampling path that
+won't work for that VM.
+
+Query the VM before and immediately after KVM_CREATE_DEVICE to
+check that support disappears at creation. Check the system query
+and the ordinary irqfd capability as controls.
+
+Initialise the VGICv5 before testing assignment, which requires an
+initialised interrupt controller. Check that a resampling assignment
+with two valid eventfds fails with EINVAL, then assign and deassign
+a plain irqfd on the same GSI.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ tools/testing/selftests/kvm/arm64/vgic_v5.c | 36 +++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 09/10] KVM: arm64: vgic-v5: Report irqfd resampling as
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+KVM advertises irqfd resampling for VGICv5 VMs, but GICv5 hardware
+handles guest interrupt deactivation without notifying KVM. This
+leaves KVM unable to deassert the interrupt and signal the resamplefd.
+
+Set no_irqfd_resample on successful VGICv5 creation so the VM's
+KVM_CAP_IRQFD_RESAMPLE query returns zero as soon as KVM_CREATE_DEVICE
+succeeds, before VGIC initialisation.
+
+Return EINVAL for KVM_IRQFD assignments with KVM_IRQFD_FLAG_RESAMPLE
+once the VGICv5 is initialised. Plain irqfds remain available and
+the /dev/kvm capability query continues to report support.
+
+Fixes: 9b7aa05533f1b ("KVM: arm64: gic-v5: Probe for GICv5 device")
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/arm.c            | 17 ++++++++++++++++-
+ arch/arm64/kvm/vgic/vgic-init.c |  3 +++
+ include/kvm/arm_vgic.h          |  1 +
+ 3 files changed, 20 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 08/10] KVM: arm64: gic-v5: Gate VPE selection control on
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+When setting up a VPE, KVM sets IRS_VPE_CR0.DPS to disable virtual
+1ofN selection before programming the doorbell. The write is
+unconditional, even on an IRS where virtual 1ofN is unavailable,
+and hence routing is already targeted and DPS is RES0.
+
+Cache the host IRS_IDR0 and check VIRT_ONE_N before writing DPS.
+Only wait for the operation to complete if we issued the write.
+
+Fixes: d749533c006d4 ("KVM: arm64: gic-v5: Implement VPE IRS MMIO Ops")
+Reported-by: Fuad Tabba <fuad.tabba@linux.dev>
+Closes: https://lore.kernel.org/r/CA+EHjTxyzmrs_MmyR+mgd2i3o+WsCJXUDeFYMazx90HcMsRpcw@mail.gmail.com
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-v5.c | 16 +++++++++-------
+ include/kvm/arm_vgic.h        |  1 +
+ 2 files changed, 10 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 07/10] KVM: arm64: gic-v5: Store encoded IRS register
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+We unpack the virtual IRS register values on writes and build them
+back up on reads. For a split IRS_IST_BASER write we also have to
+rebuild the old value before we can merge in the half being written.
+
+Keep the masked register values in their architectural encoding and
+extract fields where the emulation needs them. This lets the BASER
+handlers use the existing VGIC helpers for split accesses. It also
+lets userspace restore compare the masked IST_BASER and IST_CFGR
+values directly with the configuration of an allocated IST.
+
+Keep deriving the PE count, IAFFID width and selector status from
+the current VGIC state.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c    | 341 +++++++++++------------------------
+ arch/arm64/kvm/vgic/vgic-v5-tables.c |   7 +-
+ include/kvm/arm_vgic.h               |  78 ++------
+ 3 files changed, 123 insertions(+), 303 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 06/10] KVM: arm64: gic-v5: Add a helper for RAZ/WI IRS
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The descriptors for unimplemented IRS registers repeat the same
+read-as-zero and write-ignore handlers.
+
+Wrap those handlers in a descriptor helper and keep each register's
+existing width and access sizes.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 129 +++++++++++++++-----------------------
+ 1 file changed, 50 insertions(+), 79 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 05/10] KVM: arm64: gic-v5: Simplify validation of the
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The virtual IRS advertises linear ISTs without metadata. Userspace
+restore also rejects IDR2 values that advertise two levels or
+metadata.
+
+Check that IST_CFGR selects a linear table with 4-byte entries.
+Keep checking the LPI ID width against the limits advertised in
+IDR2.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 26 ++++++--------------------
+ 1 file changed, 6 insertions(+), 20 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 04/10] KVM: arm64: gic-v5: Simplify SPI selection for
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The virtual IRS owns every SPI and starts at ID zero. IDR5 and IDR6
+therefore advertise the same count, and userspace cannot restore a
+different count or a nonzero IDR7 base.
+
+Use the local SPI count as the exclusive upper bound for SPI_SELR.
+A zero count already rejects every unsigned ID. Return zero for IDR7
+and validate the migration value against zero, since the base is fixed.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 30 +++++++++---------------------
+ include/kvm/arm_vgic.h            |  4 ----
+ 2 files changed, 9 insertions(+), 25 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 03/10] KVM: selftests: Check VGICv5 IRS PA range
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The IRS reset value and the PA range restored by userspace follow
+the same KVM address limit. A regression in either path could let
+the virtual IRS advertise a wider range than KVM can support.
+
+Derive the expected IRS_IDR0.PA_RANGE from KVM_CAP_ARM_VM_IPA_SIZE
+and check the reset value through the IRS register attributes. Try
+each field encoding, checking that accepted values read back as
+written and that an out-of-range value returns -EINVAL and leaves
+IDR0 intact. Restore the original register before the other
+attribute checks.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+---
+ tools/testing/selftests/kvm/arm64/vgic_v5.c        | 39 ++++++++++++++++++++++
+ tools/testing/selftests/kvm/include/arm64/gic_v5.h |  1 +
+ 2 files changed, 40 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 02/10] KVM: arm64: gic-v5: Derive IRS PA range from
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+We initialise IRS_IDR0.PA_RANGE from the sanitised CPU PARange. KVM's
+stage-2 address limit can be lower, for example when the host supports
+a wider range than KVM can use with its page size. The virtual IRS can
+therefore advertise an address range KVM cannot support. Userspace can
+also restore a value above that limit.
+
+Use vgic_v5_get_pa_range() for the reset value and reject userspace
+writes with a larger PA_RANGE. Both paths then use the same limit,
+based on the address width KVM can actually support.
+
+On migration, the saved IRS_IDR0.PA_RANGE can exceed the destination's
+KVM limit, for example when the source supports a wider address range.
+Restoring such a value now fails with -EINVAL.
+
+Fixes: f116c96e451b6 ("KVM: arm64: gic-v5: Add GICv5 IRS IODEV and MMIO emulation")
+Suggested-by: Oliver Upton <oupton@kernel.org>
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Link: https://lore.kernel.org/r/auu-lARR4dQk2D3g@kernel.org
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 01/10] KVM: arm64: gic-v5: Add a shared PA range helper
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+The virtual IRS and ITS need to express KVM's address limit in their
+PA_RANGE fields. kvm_get_pa_bits() gives us a width in bits, and the
+register fields use the architectural PARange encoding.
+
+Add vgic_v5_get_pa_range() in the common GICv5 code. Start with the
+52-bit encoding and step down until the encoded width fits within
+KVM's limit. Both emulations can use this conversion when setting
+their default range and validating values restored by userspace.
+
+Suggested-by: Oliver Upton <oupton@kernel.org>
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Link: https://lore.kernel.org/r/auu-lARR4dQk2D3g@kernel.org
+---
+ arch/arm64/kvm/vgic/vgic-v5.c | 18 ++++++++++++++++++
+ arch/arm64/kvm/vgic/vgic.h    |  1 +
+ 2 files changed, 19 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 00/10] KVM: arm64: Fix VGICv5 IRS setup and irqfd
+Author: Sascha Bischoff <sascha.bischoff@arm.com>
+
+This series fixes three issues in VGICv5. The virtual IRS can
+advertise a wider physical address range than KVM supports. VPE setup
+writes the virtual 1ofN control even when the host IRS lacks that
+feature. KVM also advertises irqfd resampling on the VM fd even though
+hardware handles interrupt deactivation without notifying KVM. The
+series also simplifies the virtual IRS register emulation and adds
+selftests for the PA range and irqfd capability.
+
+Patch 1 adds a PA range helper for the IRS and ITS. KVM gives us the
+address width in bits, and the helper picks the largest PA_RANGE
+encoding that fits within that limit.
+
+Patch 2 uses the helper for the virtual IRS. The sanitised CPU PARange
+can be wider than the address range KVM can support for a guest. Use
+KVM's limit to choose the default IRS_IDR0.PA_RANGE and reject values
+above that limit when userspace restores IDR0.
+
+Patch 3 checks the default PA range against KVM_CAP_ARM_VM_IPA_SIZE
+and tries each encoding through the IRS register attributes. Accepted
+values should read back as written. Rejected writes should leave IDR0
+intact.
+
+Patch 4 simplifies SPI selection. The virtual IRS owns every SPI
+starting at ID zero, so its SPI count is the exclusive upper bound for
+SPI_SELR.  The same check rejects every ID when there are no SPIs.
+
+Patch 5 simplifies IST_CFGR validation to match what the virtual IRS
+advertises. It checks for a linear table with 4-byte entries and keeps
+checking the LPI ID width against the limits in IDR2.
+
+Patch 6 introduces a descriptor helper for unimplemented IRS registers
+that read as zero and ignore writes.
+
+Patch 7 keeps the virtual IRS registers in their encoded form. A split
+write to IST_BASER can then merge the new half directly into the
+stored value, and migration can compare the masked register values
+directly.
+
+Patch 8 checks for virtual 1ofN support before writing IRS_VPE_CR0.DPS
+during VPE setup. When the host IRS supports targeted routing only,
+there is no DPS write to wait for before setting up the doorbell.
+
+Patch 9 reports irqfd resampling as unavailable on the VM fd as soon
+as VGICv5 creation succeeds. Hardware handles interrupt deactivation
+without notifying KVM, so KVM has no way to deassert the resampled
+interrupt and signal the resamplefd. It also rejects userspace
+attempts to configure a resamplefd with a GICv5 guest.
+
+Patch 10 checks the resampling capability before and immediately after
+VGICv5 creation. It also checks that the system fd still reports
+resampling support. After VGICv5 initialisation, it checks that
+resampling assignments fail with EINVAL and that ordinary irqfd
+assignment and deassignment still work.
+
+These changes are based on the kvmarm-7.5 tag in the KVM/arm64 tree.
+
+I built each patch in turn and ran the arm64 KVM vgic_v5 selftests on
+the Arm GICv5 FVP. The tests passed at each step, including the new
+IRS PA range and irqfd resampling checks.
+
+Thanks,
+Sascha
+
+---
+Changes in v2:
+- Patch 9: Reject KVM_IRQFD assignments with KVM_IRQFD_FLAG_RESAMPLE
+  on VGICv5 with EINVAL.
+- Patch 10: Check that a resampling assignment with valid eventfds
+  fails with EINVAL, then assign and deassign a plain irqfd on the
+  same GSI.
+- Link to v1: https://patch.msgid.link/20261217-kvm-vgicv5-fixes-v1-0-4e187e919e8f@arm.com
+
+---
+Sascha Bischoff (10):
+      KVM: arm64: gic-v5: Add a shared PA range helper
+      KVM: arm64: gic-v5: Derive IRS PA range from KVM's address limit
+      KVM: selftests: Check VGICv5 IRS PA range
+      KVM: arm64: gic-v5: Simplify SPI selection for the single virtual IRS
+      KVM: arm64: gic-v5: Simplify validation of the guest IST format
+      KVM: arm64: gic-v5: Add a helper for RAZ/WI IRS registers
+      KVM: arm64: gic-v5: Store encoded IRS register values
+      KVM: arm64: gic-v5: Gate VPE selection control on virtual 1ofN
+      KVM: arm64: vgic-v5: Report irqfd resampling as unsupported
+      KVM: selftests: Check irqfd resampling capability on VGICv5
+
+ arch/arm64/kvm/arm.c                               |  17 +-
+ arch/arm64/kvm/vgic/vgic-init.c                    |   3 +
+ arch/arm64/kvm/vgic/vgic-irs-v5.c                  | 521 +++++++--------------
+ arch/arm64/kvm/vgic/vgic-v5-tables.c               |   7 +-
+ arch/arm64/kvm/vgic/vgic-v5.c                      |  34 +-
+ arch/arm64/kvm/vgic/vgic.h                         |   1 +
+ include/kvm/arm_vgic.h                             |  84 +---
+ tools/testing/selftests/kvm/arm64/vgic_v5.c        |  75 +++
+ tools/testing/selftests/kvm/include/arm64/gic_v5.h |   1 +
+ 9 files changed, 311 insertions(+), 432 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 2/8] KVM: arm64: Disentangle vgic_{put,load}()'s handling of WFI
+Author: Marc Zyngier <maz@kernel.org>
+
+Our handling of WFI is amazingly complicated, with hacks all over
+the place to deal with the fact that we always end-up loading and
+saving the state at least *twice*, due to the way the schedule()
+call nests inside the WFI handler.
+
+Move most of that handling into the vgic_put and vgic_load phases,
+with some added documentation to explain the state machine. This will
+allow some nice cleanups down the line.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/arm.c          | 12 ++++--------
+ arch/arm64/kvm/vgic/vgic-v4.c |  3 ---
+ arch/arm64/kvm/vgic/vgic.c    | 28 ++++++++++++++++++++++++++--
+ arch/arm64/kvm/vgic/vgic.h    |  6 ++++++
+ include/kvm/arm_vgic.h        |  3 ---
+ 5 files changed, 36 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 8/8] KVM: arm64: vgic-v3: Unblock WFI when enabling the distributor
+Author: Marc Zyngier <maz@kernel.org>
+
+Similarly to what is being done for GICv5, wake-up from WFI when
+the distributor becomes enabled, reloading the state as needed.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 7/8] KVM: arm64: vgic-v5: Unblock WFI when enabling the IRS
+Author: Marc Zyngier <maz@kernel.org>
+
+
+A vCPU entering WFI while the IRS is disabled does not request a
+doorbell. If another vCPU enables the IRS, the reload request wakes
+the thread, but the halt loop does not treat that request as a reason
+to leave WFI. It can put the vCPU back to sleep without making its vPE
+resident, so subsequent interrupts cannot wake it.
+
+Use the __vgic_reload() primitive to force a reload on all vCPUs, kicking
+them out of WFI is they were there the first place.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/vgic/vgic-irs-v5.c | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 6/8] KVM: arm64: Use KVM_REQ_UNBLOCK as WFI exit method
+Author: Marc Zyngier <maz@kernel.org>
+
+
+The common halt loop consumes KVM_REQ_UNBLOCK when a vCPU is blocked.
+The request can also arrive after a vCPU has left the halt loop, or
+while it is running. In those cases arm64 leaves the request pending,
+so each pass through the run loop finds work that it cannot clear.
+
+Consume KVM_REQ_UNBLOCK in the normal arm64 request path as well. The
+halt loop still consumes it when the vCPU is blocked, while a running
+vCPU can now make progress after receiving the request.
+
+This can be further used to guarantee that we wake-up from WFI when
+is it necessary to reload the state after enabling the vgic.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/arm.c       |  3 +++
+ arch/arm64/kvm/vgic/vgic.c | 23 +++++++++++++++++++++++
+ arch/arm64/kvm/vgic/vgic.h |  1 +
+ 3 files changed, 27 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 5/8] KVM: arm64: vgic-v5: Drop the vPE resident shadow state
+Author: Marc Zyngier <maz@kernel.org>
+
+
+The WFI path now pairs one VGIC put with one load and skips VGIC work
+in scheduler callbacks while the vCPU is blocked. The resident flag
+only guarded against the duplicate WFI operations that this removes.
+
+Drop the flag and perform each load and put requested by the caller.
+If making a vPE resident fails, the vCPU can still reach vcpu_put().
+Use the fault bit already saved from ICH_CONTEXTR_EL2 to avoid saving
+state from a vPE that never became resident. Keep the barrier that
+publishes the doorbell state clear before making the vPE nonresident.
+
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/hyp/vgic-v5-sr.c    | 10 +---------
+ arch/arm64/kvm/vgic/vgic-v5.c      | 18 ++----------------
+ include/linux/irqchip/arm-gic-v5.h |  1 -
+ 3 files changed, 3 insertions(+), 26 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 4/8] KVM: arm64: vgic: use a common KVM_REQ_RELOAD_GIC request
+Author: Marc Zyngier <maz@kernel.org>
+
+THere is no reason to use two different requests for reloading GICv4
+and GICv5: the two are mutually exclusive on a given system, and it
+makes some sense to have a common infrastructure for simialr needs.
+
+Kill KVM_REQ_RELOAD_GICv5, rename KVM_REQ_RELOAD_GICv4 to RELOAD_GIC,
+and use that everywhere.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/include/asm/kvm_host.h  |  3 +--
+ arch/arm64/kvm/arm.c               | 25 +++++++++++++------------
+ arch/arm64/kvm/vgic/vgic-irs-v5.c  |  3 +--
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c |  2 +-
+ 4 files changed, 16 insertions(+), 17 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 0/8] KVM: arm64: vgic: Rework WFI entry/exit (and a bit more)
+Author: Marc Zyngier <maz@kernel.org>
+
+Justin reported a number of issues in [1], but neither me nor Sascha
+were overly keen on the proposed changes. This series is our take on
+the problems.
+
+Patch #1 Moves the timer handling in the presence of GICv5 to behave
+exactly like the rest of the herd, doing everything on load rather
+than on put.
+
+Patches #2-5 clean up the WFI handling so that it becomes
+understandable, removing a bunch of pointless state tracking in the
+process.
+
+Patches #6-8 finally solve the bugs that Justin reported, allowing a
+vcpu to wake-up from WFI when the GIC becomes enabled from *another*
+vcpu (yeah, that's pretty niche). The nice part is that it uses a
+common infrastructure for this purpose.
+
+The overall result appears to be a bit cleaner, and deals with less
+state (which I always find a desirable outcome).
+
+Justin, I used your proposed test to verify the GICv4 behaviour, but
+it isn't in a shape that would allow merging as is. I'd appreciate it
+if you could rework it so that it is both self-contained and not
+requiring root access.
+
+Thanks,
+
+	M.
+
+[1] https://lore.kernel.org/all/20261213100043.741587-1-justin.he@arm.com
+
+Marc Zyngier (4):
+  KVM: arm64: Disentangle vgic_{put,load}()'s handling of WFI
+  KVM: arm64: vgic-v4: Drop custom tracking of residency
+  KVM: arm64: vgic: use a common KVM_REQ_RELOAD_GIC request
+  KVM: arm64: vgic-v3: Unblock WFI when enabling the distributor
+
+Sascha Bischoff (4):
+  KVM: arm64: Move timer PPI unmasking to GICv3 load on GICv5 hosts
+  KVM: arm64: vgic-v5: Drop the vPE resident shadow state
+  KVM: arm64: Use KVM_REQ_UNBLOCK as WFI exit method
+  KVM: arm64: vgic-v5: Unblock WFI when enabling the IRS
+
+ arch/arm64/include/asm/kvm_host.h  |  3 +-
+ arch/arm64/kvm/arch_timer.c        | 36 ++++++++++++++-------
+ arch/arm64/kvm/arm.c               | 40 +++++++++++------------
+ arch/arm64/kvm/hyp/vgic-v5-sr.c    | 10 +-----
+ arch/arm64/kvm/vgic/vgic-irs-v5.c  |  4 +--
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c |  2 +-
+ arch/arm64/kvm/vgic/vgic-v4.c      |  7 ++--
+ arch/arm64/kvm/vgic/vgic-v5.c      | 18 ++---------
+ arch/arm64/kvm/vgic/vgic.c         | 51 ++++++++++++++++++++++++++++--
+ arch/arm64/kvm/vgic/vgic.h         |  7 ++++
+ drivers/irqchip/irq-gic-v4.c       | 15 ++-------
+ include/kvm/arm_vgic.h             |  3 --
+ include/linux/irqchip/arm-gic-v4.h |  2 --
+ include/linux/irqchip/arm-gic-v5.h |  1 -
+ 14 files changed, 110 insertions(+), 89 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 3/8] KVM: arm64: vgic-v4: Drop custom tracking of residency
+Author: Marc Zyngier <maz@kernel.org>
+
+Now that we can reliably rely on the global WFI handling to only
+call into the vgic backend code when strictly required, drop the
+custom tracking of residency, as it has become pretty useless.
+
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/vgic/vgic-v4.c      |  4 ++--
+ drivers/irqchip/irq-gic-v4.c       | 15 ++-------------
+ include/linux/irqchip/arm-gic-v4.h |  2 --
+ 3 files changed, 4 insertions(+), 17 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 1/8] KVM: arm64: Move timer PPI unmasking to GICv3 load on GICv5 hosts
+Author: Marc Zyngier <maz@kernel.org>
+
+
+KVM masks host delivery of the timer PPIs when it loads a vCPU on a
+vGICv5 platform so that the timers can signal the guest directly using
+DVI. It unmasks the PPIs when putting the vCPU, which can take the IRQ
+descriptor lock while the scheduler holds the runqueue lock. Lockdep
+can combine this with the opposite dependency from a device IRQ's
+affinity notifier because the two descriptors share a lock class.
+
+The guest's hardware timers are already disabled in timer_save_state()
+and the host uses a separate PPI for its timer. Therefore, we can
+leave the guest timer PPIs masked on vGICv5 put.
+
+A GICv3 guest on the same host needs its timer PPIs enabled for host
+delivery, and thus we unmask them again when entering a vGICv3-based
+guest. The existing Active update leaves the Enable bit alone, so
+unmask each PPI after restoring its Active state on GICv3 vCPU load.
+This removes the timer descriptor lock acquisition from schedule-out.
+
+Fixes: 9491c63b6cd7 ("KVM: arm64: gic-v5: Enlighten arch timer for GICv5")
+Reported-by: Jia He <justin.he@arm.com>
+Link: https://lore.kernel.org/all/AS2PR08MB97869EA200D80B59F3939235F75F2@AS2PR08MB9786.eurprd08.prod.outlook.com/
+Signed-off-by: Sascha Bischoff <sascha.bischoff@arm.com>
+Signed-off-by: Marc Zyngier <maz@kernel.org>
+---
+ arch/arm64/kvm/arch_timer.c | 36 ++++++++++++++++++++++++------------
+ 1 file changed, 24 insertions(+), 12 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: selftests: arm64: Test pre-fault -EINTR and 32-bit EL1 SEA before first run
+Author: Jia He <justin.he@arm.com>
+
+Extend nv_pre_fault_memory_test with two cases before the first KVM_RUN:
+
+- KVM_PRE_FAULT_MEMORY with a pending SIGALRM (including before SVE
+  finalisation), checking that -EINTR leaves range.gpa and range.size
+  unchanged and the vCPU usable afterwards.
+- KVM_SET_VCPU_EVENTS injecting an SEA on a 32-bit EL1 vCPU, checking
+  that the AArch32 data abort is committed instead of dropped under VHE
+  or nVHE, and that all-zero events remain a no-op on a separate vCPU.
+
+Suggested-by: Fuad Tabba <fuad.tabba@linux.dev>
+Signed-off-by: Jia He <justin.he@arm.com>
+---
+Tested on:
+- Neoverse-N2 (VHE, SVE): EL1 -EINTR hit; pre-finalisation SVE -EINTR
+  window missed (skipped).
+- QEMU TCG (VHE and nVHE, AArch32 EL1, SVE): EL1 -EINTR, pre-finalisation
+  SVE -EINTR, and 32-bit SEA all hit and pass.
+Based on kvmarm-fixes-7.4-4.
+
+ .../kvm/arm64/nv_pre_fault_memory_test.c      | 198 +++++++++++++++++-
+ 1 file changed, 197 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 5/5] KVM: arm64: vgic-v5: Read the VM id after the init
+Author: Dan Carpenter <dan@pereq.eu>
+
+This is a correctness fix and not a real life fix.
+
+The vgic_v5_irs_save_ists() function has a race condition because it
+reads the VM id before it takes kvm->lock and config_lock and checks
+vgic_initialized().  A VMM could race KVM_GET_DEVICE_ATTR against
+setting KVM_DEV_ARM_VGIC_CTRL_INIT.  The vm_id would be read as 0xffff,
+but then the other thread finishes the init and vgic_initialized()
+returns true.
+
+A VMM which does this gets what it deserves.  But the bug is also easy
+to fix by only reading the vm_id after the vgic_initialized() check has
+passed.
+
+Fixes: f9846846c4df ("KVM: arm64: gic-v5: Implement save/restore mechanisms for ISTs")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-v5.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 4/5] KVM: arm64: selftests: Update the mixed REDIST_REGION
+Author: Dan Carpenter <dan@pereq.eu>
+
+This selftest checks for bugs where we mix the old
+KVM_VGIC_V3_ADDR_TYPE_REDIST and new KVM_VGIC_V3_ADDR_TYPE_REDIST_REGION
+redistributors.  It registers a REDIST region first followed by a
+REDIST_REGION, but it uses index 0, which is rejected by the index check,
+not the mixing check.  Add a REDIST_REGION with index 1.
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ tools/testing/selftests/kvm/arm64/vgic_init.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 3/5] KVM: arm64: vgic-v3: Reject REDIST_REGION after a
+Author: Dan Carpenter <dan@pereq.eu>
+
+A VMM places the GICv3 redistributors in one of two ways:
+
+Old: KVM_VGIC_V3_ADDR_TYPE_REDIST
+New: KVM_VGIC_V3_ADDR_TYPE_REDIST_REGION
+
+They are described in Documentation/virt/kvm/devices/arm-vgic-v3.rst.
+It is not allowed to use both ways and vgic_v3_alloc_redist_region() has
+a check to enforce this but it is not strict enough.
+
+	/* Don't mix single region and discrete redist regions */
+	if (!count && rdreg->count)
+		return -EINVAL;
+
+For the old style REDIST, count is zero, and for the new style
+REDIST_REGION, count is non-zero.  The rdreg is the region the VMM
+registered before this one.  The check rejects a REDIST registered
+after a REDIST_REGION.  (Really, only one REDIST is allowed and the
+next if statement rejects a REDIST registered after anything).  But
+what the check leaves out is that a VMM could register a REDIST first
+and then REDIST_REGIONs after that.
+
+Add another clause to the if statement to reject REDIST_REGIONs
+registered after a REDIST.  "(count && !rdreg->count)".
+
+No VMMs actually do this so this doesn't have any effect on real life.
+It's just a correctness issue.
+
+Fixes: d9b201e99c61 ("KVM: arm64: vgic-v3: Fix some error codes when setting RDIST base")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 2/5] KVM: arm64: vgic: Don't lower max_vcpus when
+Author: Dan Carpenter <dan@pereq.eu>
+
+The kvm_vgic_create() function updates kvm->max_vcpus at the start
+of the function but doesn't reset it back to the original value on
+any error paths.
+
+I'm going to go out on a limb here and say that I suspect most VMMs
+will give up if KVM_CREATE_DEVICE fails instead of continuing to try
+use the bogus VM.  Thus, this has very limited impact on real life.
+However our internal model is a special kind of stupid and will keep
+doing stuff.  ;)
+
+Delay setting the ->max_vcpus until the end of the function.
+
+Fixes: 3caa2d8c3b2d ("arm/arm64: KVM: make the maximum number of vCPUs a per-VM value")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-init.c | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 1/5] KVM: arm64: vgic-its: Reset ->vgic_its_base on error
+Author: Dan Carpenter <dan@pereq.eu>
+
+The ->vgic_its_base address is supposed to be VGIC_ADDR_UNDEF until
+we have a usable ITS device.  Reset it back to VGIC_ADDR_UNDEF if there
+was an error during setup.
+
+Fixes: 30e1b684f0af ("KVM: arm/arm64: Register ITS iodev when setting base address")
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+ arch/arm64/kvm/vgic/vgic-its.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 0/5] KVM: arm64: vgic: Fix some minor vgic initialization
+Author: Dan Carpenter <dan@pereq.eu>
+
+These are minor bugs that affect vgic initialization.  They come
+from our formal analysis at Pereq.  I don't think any of them have any
+effect on real life, but they're hopefully easy to review.
+
+Signed-off-by: Dan Carpenter <dan@pereq.eu>
+---
+Dan Carpenter (5):
+      KVM: arm64: vgic-its: Reset ->vgic_its_base on error path
+      KVM: arm64: vgic: Don't lower max_vcpus when kvm_vgic_create() fails
+      KVM: arm64: vgic-v3: Reject REDIST_REGION after a legacy REDIST address
+      KVM: arm64: selftests: Update the mixed REDIST_REGION and REDIST test
+      KVM: arm64: vgic-v5: Read the VM id after the init check when saving ISTs
+
+ arch/arm64/kvm/vgic/vgic-init.c               | 13 ++++++++-----
+ arch/arm64/kvm/vgic/vgic-its.c                |  2 ++
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c            |  2 +-
+ arch/arm64/kvm/vgic/vgic-v5.c                 |  4 +++-
+ tools/testing/selftests/kvm/arm64/vgic_init.c |  6 ++++++
+ 5 files changed, 20 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 10/11] KVM: arm64: nv: Invalidate perf events on nested transitions
+Author: Oliver Upton <oupton@kernel.org>
+
+The handling of nested ERET / exception entry is insufficient as
+counters can have perf events attached while disabled (i.e.
+PMCNTENSET_EL0[n] = 0). If the guest enables the counters after the
+nested transition the backing perf event uses stale EL filter values.
+
+Fix it by computing the bitmask of counters that have perf events
+attached where the EL1 and EL2 filter values differ and invalidating the
+associated events.
+
+Fixes: ae323e035801 ("KVM: arm64: nv: Reprogram PMU events affected by nested transition")
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 16 ++++++----------
+ 1 file changed, 6 insertions(+), 10 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 11/11] KVM: arm64: Respect EL filters when manually incrementing counter
+Author: Oliver Upton <oupton@kernel.org>
+
+KVM emulates the software increment and chain events by directly
+incrementing affected PMCs for the event. While this considers the
+programmed event type and whether or not a PMC is enabled, it does not
+check the filter bit for the current EL.
+
+Skip over PMCs that filter the current EL when propagating an emulated
+event. This also highlights that chained events are completely broken
+with the emulated PMU, as the event is propagated only after taking a
+PMU overflow IRQ.
+
+Fixes: 7a0adc7064b8 ("arm64: KVM: Add access handler for PMSWINC register")
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 09/11] KVM: arm64: nv: Invalidate perf events for PMU fields in MDCR_EL2
+Author: Oliver Upton <oupton@kernel.org>
+
+There are many fields in MDCR_EL2 which change the configuration of the
+PMU, requiring the reprogramming the backing perf events. Invalidate the
+backing perf events and request a reload of the PMU prior to returning
+to the guest.
+
+MDCR_EL2.HPME is excluded as enable/disable is already correctly handled
+for KVM_REQ_RELOAD_PMU.
+
+Fixes: a7484c80e5ca ("KVM: arm64: Allow userspace to request KVM_ARM_VCPU_EL2*")
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/sys_regs.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 08/11] KVM: arm64: Invalidate perf events for PMCR_EL0.LP change
+Author: Oliver Upton <oupton@kernel.org>
+
+Changes to the event overflow require reprogramming the backing perf
+event as the period is calculated based on the overflow. Invalidate the
+'first range' of PMU events when PMCR_EL0.LP changes. Opportunistically
+replace the open-coded mask computation with
+kvm_pmu_accessible_counter_mask() in the PMCR_EL0.P handler.
+
+Fixes: 11af4c37165e ("KVM: arm64: PMU: Implement PMUv3p5 long counter support")
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 19 ++++++++++++-------
+ 1 file changed, 12 insertions(+), 7 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 07/11] KVM: arm64: Invalidate the backing perf event for PMCR_EL0.DP change
+Author: Oliver Upton <oupton@kernel.org>
+
+PMCR_EL0.DP can optionally prohibit the cycle counter from counting at
+EL2, meaning that the backing perf event must be reconfigured. Of
+course, this falls outside the scope of KVM_REQ_RELOAD_PMU which is
+concerned solely with changes to the PMU's enable state.
+
+Still, tearing down and reprogramming the perf event for every change is
+expensive. Add a special cased helper for invalidating the backing perf
+events and use it to reprogram the cycle counter when DP changes. Taking
+a mask may look like overkill but can be used for handling other fields
+with a wider blast radius.
+
+Fixes: a7484c80e5ca ("KVM: arm64: Allow userspace to request KVM_ARM_VCPU_EL2*")
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 28 +++++++++++++++++++++++++++-
+ include/kvm/arm_pmu.h     |  2 ++
+ 2 files changed, 29 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH 06/11] KVM: arm64: nv: Respect MDCR_EL2.HPME in kvm_pmu_counter_increment()
+Author: Oliver Upton <oupton@kernel.org>
+
+Counters that fall in the hypervisor-owned range are enabled by
+MDCR_EL2.HPME, not PMCR_EL0.E. Use the pre-existing helper to check the
+right enable bit dependent on HPMN.
+
+Fixes: fe827f916662 ("KVM: arm64: nv: Honor MDCR_EL2.HPME")
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 05/11] KVM: arm64: nv: Fix cycle counter filtering at EL2
+Author: Oliver Upton <oupton@kernel.org>
+
+The cycle counter can annoyingly be disabled by HPMD (when
+PMCR_EL0.DP=1) or by HCCD outright. Of course, neither of these cases
+are correctly handled in kvm_pmc_counts_at_el2().
+
+Align the helper with the architecture and test the correct disable bits
+for the cycle counter. Open-code the test for FEAT_PMUv3p1 as PMCR_EL0
+does not participate in RESx enforcement yet.
+
+Fixes: 8a34979030f6 ("KVM: arm64: nv: Apply EL2 event filtering when in hyp context")
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 04/11] KVM: arm64: PMU: Preserve EL2 bitmap state during migration
+Author: Oliver Upton <oupton@kernel.org>
+
+
+KVM_GET_ONE_REG and KVM_SET_ONE_REG transfer raw vCPU state for
+migration. Masking PMU bitmap registers with counters accessible at the
+current EL drops EL2-reserved bits when the vCPU is stopped in EL1 or
+EL0.
+
+Use the implemented counter mask for these userspace accesses so the
+complete bitmap state survives migration. Guest register accesses
+continue to use the accessible counter mask.
+
+Fixes: 9a1c58cfefb0 ("KVM: arm64: nv: Adjust range of accessible PMCs according to HPMN")
+Closes: https://sashiko.dev/#/patchset/20260720-hybrid-v9-0-2b713ca1b5dc@rsg.ci.i.u-tokyo.ac.jp?part=5
+Signed-off-by: Akihiko Odaki <odaki@rsg.ci.i.u-tokyo.ac.jp>
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/sys_regs.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 03/11] KVM: arm64: Keep implemented counter mask EL-independent
+Author: Oliver Upton <oupton@kernel.org>
+
+
+kvm_pmu_implemented_counter_mask() derives the counter count from
+kvm_vcpu_read_pmcr(). For a nested vCPU outside EL2, PMCR_EL0.N reflects
+MDCR_EL2.HPMN instead of the VM-wide counter count.
+
+Consequently, processing a PMU reload while the saved context is L2 can
+clear and fail to recreate state for counters reserved for EL2.
+
+Build the implemented counter mask from nr_pmu_counters instead. Keep
+the EL-dependent HPMN restriction in
+kvm_pmu_accessible_counter_mask(), where it controls guest access.
+
+Fixes: 600f6fa5c90c ("KVM: arm64: Let kvm_vcpu_read_pmcr() return an EL-dependent value for PMCR_EL0.N")
+Signed-off-by: Akihiko Odaki <odaki@rsg.ci.i.u-tokyo.ac.jp>
+Reviewed-by: Fuad Tabba <fuad.tabba@linux.dev>
+Tested-by: Fuad Tabba <fuad.tabba@linux.dev>
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 01/11] KVM: arm64: Freeze counter count after first run
+Author: Oliver Upton <oupton@kernel.org>
+
+
+PMU configuration is VM-scoped, but SET_NR_COUNTERS can be issued
+through any vCPU. Checking only whether that vCPU's PMU has been
+initialized allows userspace to change the counter count through an idle
+sibling after another vCPU has run.
+
+Reject the attribute once any vCPU has run. This keeps the VM-wide
+implemented counter mask and the PMCR_EL0.N value stable after guest
+execution begins.
+
+Fixes: b7628c797376 ("KVM: arm64: Allow userspace to limit the number of PMU counters for EL2 VMs")
+Signed-off-by: Akihiko Odaki <odaki@rsg.ci.i.u-tokyo.ac.jp>
+Reviewed-by: Fuad Tabba <fuad.tabba@linux.dev>
+Tested-by: Fuad Tabba <fuad.tabba@linux.dev>
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/pmu-emul.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 02/11] KVM: arm64: Mask EL2-reserved bits on guest bitmap reads
+Author: Oliver Upton <oupton@kernel.org>
+
+
+MDCR_EL2.HPMN reserves event counters for EL2. Their bits in the PMU
+counter-enable, interrupt-enable, and overflow-status registers must
+read as zero at lower exception levels. The guest access handlers
+already mask writes, but return the raw bitmap on reads, exposing
+EL2-reserved state to the nested guest.
+
+Apply the accessible counter mask to reads in all three handlers,
+covering both SET and CLR aliases. Leave the stored state and userspace
+migration accesses unchanged so EL2-reserved bits remain preserved.
+
+Fixes: 9a1c58cfefb0 ("KVM: arm64: nv: Adjust range of accessible PMCs according to HPMN")
+Closes: https://sashiko.dev/#/patchset/20260914-hybrid-v10-0-92788053a691@rsg.ci.i.u-tokyo.ac.jp?part=6
+Signed-off-by: Akihiko Odaki <odaki@rsg.ci.i.u-tokyo.ac.jp>
+Signed-off-by: Oliver Upton <oupton@kernel.org>
+---
+ arch/arm64/kvm/sys_regs.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 00/11] KVM: arm64: Pile of fixes for the vPMU
+Author: Oliver Upton <oupton@kernel.org>
+
+I've picked up a small stash of fixes for the vPMU, almost entirely
+dealing with nested (no surprise)!
+
+Biggest issue to call out here is that 'global' controls that live in
+PMCR_EL0 and MDCR_EL2 are not well handled, as the implied change to
+event behavior (e.g. filters, overflow) do not actually take effect and
+stale perf events continue to run.
+
+Besides that, I've grabbed some of the fixes that Akihiko had posted a
+while back for correctly handling the effects of counter reservation on
+guest-facing surfaces while always giving the VMM an EL2 view of the
+PMU.
+
+Applies to kvmarm-7.5, tested with a nested guest on the M2 with a local
+hack to expose FEAT_PMUv3p1 on our entirely fictitious PMUv3
+implementation. I also tested with some LLM generated crap for the
+specific cases I've fixed.
+
+Akihiko Odaki (4):
+  KVM: arm64: Freeze counter count after first run
+  KVM: arm64: Mask EL2-reserved bits on guest bitmap reads
+  KVM: arm64: Keep implemented counter mask EL-independent
+  KVM: arm64: PMU: Preserve EL2 bitmap state during migration
+
+Oliver Upton (7):
+  KVM: arm64: nv: Fix cycle counter filtering at EL2
+  KVM: arm64: nv: Respect MDCR_EL2.HPME in kvm_pmu_counter_increment()
+  KVM: arm64: Invalidate the backing perf event for PMCR_EL0.DP change
+  KVM: arm64: Invalidate perf events for PMCR_EL0.LP change
+  KVM: arm64: nv: Invalidate perf events for PMU fields in MDCR_EL2
+  KVM: arm64: nv: Invalidate perf events on nested transitions
+  KVM: arm64: Respect EL filters when manually incrementing counter
+
+ arch/arm64/kvm/pmu-emul.c | 113 +++++++++++++++++++++++++++++---------
+ arch/arm64/kvm/sys_regs.c |  27 ++++++---
+ include/kvm/arm_pmu.h     |   2 +
+ 3 files changed, 107 insertions(+), 35 deletions(-)
+
+----------------------------------------------------------------------
+
