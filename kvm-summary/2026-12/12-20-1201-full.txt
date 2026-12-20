@@ -1,0 +1,835 @@
+
+On /root/mail/repo:
+From 8747effa2e to f55cc20f20
+KVM mailing list update from 8747effa2e to f55cc20f20
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     17 cispa.de
+      7 gmail.com
+
+Top 15 contributors (Based on Email Body)
+
+     17  Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+      6  Hang Nan <nanx95726@gmail.com>
+      1  UYeol Jo <jouyeol8739@gmail.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+[RFC PATCH] KVM: selftests: Test nested VMCALL with hypercall fixup disabled
+Author: UYeol Jo <jouyeol8739@gmail.com>
+
+The existing svm_vmcall_test verifies that executing VMCALL in an
+SVM guest results in a nested VMMCALL exit.
+
+Extend the test to cover the case where
+KVM_X86_QUIRK_FIX_HYPERCALL_INSN is disabled. Configure L1 to intercept
+exit instead of a VMMCALL exit.
+
+Skip the new subtest when running under a hypervisor, as L0 may
+rewrite the hypercall instruction independently of the quirk setting
+in the KVM under test.
+
+Assisted-by: ChatGPT:GPT-6.2
+
+Signed-off-by: UYeol Jo <jouyeol8739@gmail.com>
+---
+
+Testing:
+- AMD bare metal (Linux 7.2.11): both subtests passed.
+- virtme-ng (kvm-x86/next): the enabled subtest passed and the
+  disabled subtest was skipped.
+- Before adding the nested-environment check, both subtests passed
+  in virtme-ng with hypercall fixup disabled in L0.
+
+Tracing L0 confirmed that it could rewrite VMCALL into VMMCALL
+before the KVM under test handled the instruction.
+
+Feedback is welcome on whether skipping the disabled-quirk
+subtest under a hypervisor is appropriate, or whether a more
+targeted approach is preferred.
+
+The full selftest and KVM-unit-tests suites have not been rerun
+with the final patch.
+
+ .../selftests/kvm/x86/svm_vmcall_test.c       | 46 +++++++++++++++++--
+ 1 file changed, 41 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 1/2] KVM: x86: Accept CS.L=1 outside 64-bit mode in KVM_SET_SREGS
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+kvm_is_valid_sregs() rejects CS.L=1 unless the vCPU is in 64-bit mode,
+but a guest can legitimately be in that state, and KVM_GET_SREGS then
+reports it:
+
+ - RSM loads CS's attributes from SMRAM without checking them against
+   the restored EFER/CR0, so an SMM handler can return to 32-bit
+   protected mode with CS.L=1.
+ - Nested VMRUN on SVM and nested VM-Enter on VMX (like hardware) only
+   reject CS.L together with CS.D in long mode, so L1 can run an L2
+   outside long mode with CS.L=1.
+
+Neither vendor cares about CS.L outside 64-bit mode, and the guest runs
+fine like that.  Userspace can't write back what it read, though:
+KVM_SET_SREGS fails with -EINVAL on the same vCPU and on a fresh one, so
+the VM can't be migrated or restored from a snapshot while it's in that
+state.
+
+The CS.L part of the check came with commit f29810335965 ("KVM/x86:
+Check input paging mode when cs.l is set"), which rejected inconsistent
+paging-mode input after a syzkaller WARN, on the premise that CS.L=1
+means 64-bit paging.  Architecturally it doesn't, and KVM already
+ignored CS.L outside long mode at the time: init_emulate_ctxt() since
+commit 42bf549f3c67 ("KVM: x86: Processor mode may be determined
+incorrectly"), and is_64_bit_mode() since it was added by
+commit 5777392e83c9 ("KVM: x86: check DR6/7 high-bits are clear only on
+long-mode").
+
+Accept CS.L outside 64-bit mode rather than clearing it, as the bit isn't
+meaningless: activating long mode with CS.L=1 #GPs.
+
+Fixes: f29810335965 ("KVM/x86: Check input paging mode when cs.l is set")
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ arch/x86/kvm/regs.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 2/2] KVM: selftests: Test the sregs round trip with CS.L=1 outside long mode
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+Get the vCPU into 32-bit protected mode with CS.L=1 in every way the
+host supports: RSM to an edited SMRAM state-save area, a nested SVM L2
+with CS.L=1, and a nested VMX L2 entered outside IA-32e mode with
+CS.L=1.  Then write the registers KVM_GET_SREGS returned back to the
+same vCPU and to a new one, and check that CS.L=1 and EFER.LMA=0 stick.
+Without the previous patch, KVM_SET_SREGS fails with -EINVAL.
+
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../selftests/kvm/x86/sregs_roundtrip_test.c  | 271 ++++++++++++++++++
+ 2 files changed, 272 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v2 0/2] KVM: x86: Accept CS.L=1 outside 64-bit mode in KVM_SET_SREGS
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+Hi,
+
+KVM_SET_SREGS rejects CS.L=1 when the vCPU isn't in 64-bit mode, but a
+guest can end up in exactly that state, and KVM_GET_SREGS returns it.
+The CPU ignores CS.L outside 64-bit mode, so the guest keeps running,
+but as long as it stays there the VM can't be migrated or restored from
+a snapshot.  There are three ways to get there: a nested VMX L2 entered
+outside IA-32e mode with CS.L=1, a nested SVM L2 run in 32-bit protected
+mode with CS.L=1, and RSM from a state-save area with CS.L=1.
+
+Patch 1 drops the CS.L part of the check and keeps the EFER.LMA part.
+Patch 2 adds a selftest that goes through whichever of the three paths
+the host supports.
+
+v2:
+ - Patch 1: fix the history in the changelog.  KVM already ignored CS.L
+   outside long mode when the check was added (Sashiko).
+ - Patch 2: retry KVM_RUN with a repeating timer until the vCPU is in L2
+   instead of relying on a one-shot alarm, read the registers back after
+   KVM_SET_SREGS, report through kselftest TAP with skip reasons, use the
+   SVM_SELECTOR_* masks, and set guest_regs.rflags instead of the VMCB
+   field run_guest() overwrites (Sashiko).
+ - The test stays separate from set_sregs_test, which only feeds
+   synthetic values; this one needs guest execution (an SMM handler, L1
+   and L2).  Happy to fold it in if that's preferred.
+
+Tested on v7.3.9 on an i7-1355U (RSM, nested VMX) and on a Ryzen 5 PRO
+8500GE (RSM, nested SVM): the selftest fails 3/3 without patch 1 and
+passes 3/3 with it on both.
+
+v1: https://lore.kernel.org/all/20261219154535.4082048-1-amirmohammad.eftekhar@cispa.de
+
+Thanks,
+Amirmohammad
+
+Amirmohammad Eftekhar (2):
+  KVM: x86: Accept CS.L=1 outside 64-bit mode in KVM_SET_SREGS
+  KVM: selftests: Test the sregs round trip with CS.L=1 outside long
+    mode
+
+ arch/x86/kvm/regs.c                           |   8 +-
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../selftests/kvm/x86/sregs_roundtrip_test.c  | 271 ++++++++++++++++++
+ 3 files changed, 277 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 0/2] KVM: nVMX: Missing VM-Entry checks for the HLT activity state
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+Hi,
+
+The SDM has two checks on guest non-register state for the HLT activity
+state that nested_check_guest_non_reg_state() doesn't do.  HLT requires
+SS.DPL=0, and the only events that can be injected into HLT are external
+interrupts, NMIs, #DB, #MC and the pending MTF VM-Exit.  KVM accepts
+both entries, while hardware fails them as invalid guest state.
+
+This goes on top of my v3 "KVM: nVMX: Add the activity-state
+cross-checks VM-entry requires", which adds the STI/MOV-SS and
+wait-for-SIPI checks to the same function.
+
+v2:
+ - Do the HLT checks only when a nested run is pending.  v1 broke
+   restoring a vCPU that halted in L2 after an injected event: vmcs12
+   then holds HLT next to the already delivered event, and
+   KVM_SET_NESTED_STATE failed with -EINVAL (Sashiko).
+ - Selftest: run every case by default, each in a fresh VM, with TAP
+   output; add a case for the restore above; fail the NMI case if L2
+   stays halted or runs its own code instead of the NMI handler; check
+   KVM_RUN errors; use a repeating timer instead of a one-shot alarm;
+   report guest asserts; use the existing constants (Sashiko).
+
+Tested on v7.3.9 on an i7-1355U, with v3 applied.  Without patch 1 the
+two forbidden entries are accepted.  With v1, the entry cases pass but
+the restore case fails (KVM_SET_NESTED_STATE: -EINVAL), 3/3.  With v2
+all four cases pass, 3/3.  The restore case also covers v3's STI/MOV-SS
+check, as L2 halts with STI; HLT.  vmx_invalid_nested_guest_state,
+nested_set_state_test, state_test, vmx_preemption_timer_test,
+nested_exceptions_test and smm_test pass, and the kvm-unit-tests vmx
+results don't change.
+
+v1: https://lore.kernel.org/all/20261219154622.4082832-1-amirmohammad.eftekhar@cispa.de
+
+Thanks,
+Amirmohammad
+
+Amirmohammad Eftekhar (2):
+  KVM: nVMX: Check SS.DPL and the injected event on nested VM-Entry into
+    HLT
+  KVM: selftests: Test nested VM-Entry checks on the HLT activity state
+
+ arch/x86/kvm/vmx/nested.c                     |  35 ++-
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../kvm/x86/vmx_nested_hlt_entry_test.c       | 213 ++++++++++++++++++
+ 3 files changed, 247 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 1/2] KVM: nVMX: Check SS.DPL and the injected event on nested VM-Entry into HLT
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+The SDM's checks on guest non-register state include two for the HLT
+activity state that KVM doesn't do:
+
+  "The activity-state field must not indicate the HLT state if the DPL
+   (bits 6:5) in the access-rights field for SS is not 0."
+
+  With a valid VM-entry interruption-information field, "HLT. The only
+  events allowed are ... external interrupt or non-maskable interrupt
+  (NMI) ... hardware exception and vector 1 (debug exception) or vector
+  18 (machine-check exception) ... other event and vector 0 (pending MTF
+  VM exit)."
+
+KVM accepts both.  With SS.DPL=3, L2 ends up in HLT at CPL3.  With e.g.
+an injected #UD, KVM skips the halt because an event is being injected,
+and delivers the #UD to an active L2.  Hardware fails both entries with
+"VM-entry failure due to invalid guest state".
+
+Do the checks only when a nested run is pending.  When userspace
+restores a vCPU that already went through the VM-Entry, vmcs12 holds the
+activity state the vCPU reached afterwards, while the valid bit of
+vm_entry_intr_info_field is only cleared on VM-Exit.  E.g. if L1 injects
+an exception into an active L2 that then executes HLT, which L1 doesn't
+intercept, KVM_GET_NESTED_STATE reports HLT together with the delivered
+exception, and rejecting that would break migration.  The EFER checks in
+nested_vmx_check_guest_state() are skipped in that case for the same
+reason.
+
+These go along with the checks added by "KVM: nVMX: Reject nested
+VM-entry in a non-active state blocked by STI/MOV-SS" and "KVM: nVMX:
+Reject nested VM-entry in wait-for-SIPI with a pending event injection".
+
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ arch/x86/kvm/vmx/nested.c | 35 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 33 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2 2/2] KVM: selftests: Test nested VM-Entry checks on the HLT activity state
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+Have L1 enter L2 in HLT twice, once with SS.DPL=3 and once with an
+injected #UD.  Both entries must fail with invalid guest state.  As a
+control, entering HLT with an injected NMI must deliver the NMI to L2.
+
+Also check that the checks don't break restoring nested state: L1
+injects #UD into an active L2 whose #UD handler executes STI; HLT, and
+the halted vCPU must survive KVM_GET_NESTED_STATE/KVM_SET_NESTED_STATE
+into a new VM.
+
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../kvm/x86/vmx_nested_hlt_entry_test.c       | 213 ++++++++++++++++++
+ 2 files changed, 214 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH] Documentation: l1tf: Describe the actual L2->L1 flush behaviour for nested VMX
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+Section 3.4 says that KVM flushes L1D "on every switch from the nested
+virtual machine to the nested hypervisor".  KVM has never done that.
+Only the emulated VMLAUNCH/VMRESUME requests a flush.  An emulated nested
+VM-Exit goes through the same "cond" heuristics as any other VM-Exit.
+Describe what the code actually does.
+
+Whatever the nested VM-Exit pulls into L1D still isn't exposed to the
+nested virtual machine, since every path back into it (nested_vmx_run(),
+RSM via the emulator, KVM_SET_NESTED_STATE + vcpu_load) requests a flush.
+
+Fixes: 5b76a3cff011 ("KVM: VMX: Tell the nested hypervisor to skip L1D flush on vmentry")
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ Documentation/admin-guide/hw-vuln/l1tf.rst |   15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: x86/mmu: Track host MMIO mappings VM-wide for shadow MMU roots
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+To decide whether a VM-Enter needs the MMIO Stale Data VERW, KVM looks
+at has_mapped_host_mmio of the current root, which gets set on whatever
+root is active when a host MMIO SPTE is installed.  That's fine for TDP
+MMU roots, which never share page tables.  It isn't for the shadow MMU
+(nested TDP and legacy shadow paging), where shadow pages are found by
+gfn+role and linked into every root that walks to them.  A root that
+links an existing child page that already maps host MMIO can reach that
+MMIO without ever installing an MMIO SPTE itself, and the flag isn't
+propagated when the child is linked.  VM-Enters on that root then skip
+the VERW even though the guest can access host MMIO.
+
+E.g. with nested EPT, if L1 uses two EPTPs whose PML4s point at the same
+lower-level tables, and L2 touches a passthrough BAR through the first
+one, L2 entries on the second EPTP skip the VERW.  With EPTP switching,
+L2 can even set this up by itself via VMFUNC.  With shadow paging, all
+guest CR3s share the kernel half of the tables.
+
+Track host MMIO VM-wide for shadow MMU roots, like KVM already does for
+"special" roots.  Shadow MMU roots are uncommon where performance
+matters, and TDP MMU roots keep the per-root tracking.
+
+Fixes: 83ebe7157483 ("KVM: VMX: Apply MMIO Stale Data mitigation if KVM maps MMIO into the guest")
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+This is the second hole in the MMIO Stale Data clear on VM-Enter, next to
+the one in "KVM: VMX: Don't disable FB_CLEAR when doing the MMIO Stale
+Data VERW", which I posted on 2026-11-24.  On hosts where both apply,
+L0->L2 entries don't get an effective fill buffer clear until both are
+fixed.
+
+None of my machines are affected by MMIO Stale Data, so I tested this in
+a VM whose L1 sees itself as affected by MMIO Stale Data only.  With
+nested EPT (L1 switching EPTPs via VMRESUME, and L2 via VMFUNC) and with
+ept=0, KVM skipped the VERW for a root that reaches a passthrough BAR
+through shared shadow pages.  With the patch it always does the VERW.  I
+haven't measured an actual leak on affected hardware.  The patch is
+against kvm-x86/next 692aec42b449 and applies to mainline too.
+
+ arch/x86/kvm/mmu/spte.c |    2 +-
+ arch/x86/kvm/mmu/spte.h |   16 +++++++++++++++-
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 1/2] KVM: nVMX: Check SS.DPL and the injected event on nested VM-Entry into HLT
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+The SDM's checks on guest non-register state include two for the HLT
+activity state that KVM doesn't do:
+
+  "The activity-state field must not indicate the HLT state if the DPL
+   (bits 6:5) in the access-rights field for SS is not 0."
+
+  With a valid VM-entry interruption-information field, "HLT. The only
+  events allowed are ... external interrupt or non-maskable interrupt
+  (NMI) ... hardware exception and vector 1 (debug exception) or vector
+  18 (machine-check exception) ... other event and vector 0 (pending MTF
+  VM exit)."
+
+KVM accepts both.  With SS.DPL=3, L2 ends up in HLT at CPL3.  With e.g.
+an injected #UD, KVM skips the halt because an event is being injected,
+and delivers the #UD to an active L2.  Hardware fails both entries with
+"VM-entry failure due to invalid guest state".
+
+These go along with the checks added by "KVM: nVMX: Reject nested
+VM-entry in a non-active state blocked by STI/MOV-SS" and "KVM: nVMX:
+Reject nested VM-entry in wait-for-SIPI with a pending event injection".
+
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ arch/x86/kvm/vmx/nested.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 0/2] KVM: nVMX: Missing VM-Entry checks for the HLT activity state
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+
+----------------------------------------------------------------------
+
+[PATCH 2/2] KVM: selftests: Test nested VM-Entry checks on the HLT activity state
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+Have L1 enter L2 in HLT twice, once with SS.DPL=3 and once with an
+injected #UD.  Both entries must fail with invalid guest state.  As a
+control, entering HLT with an injected NMI must still work.  Without the
+previous patch, both bad entries are accepted.
+
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../kvm/x86/vmx_nested_hlt_entry_test.c       | 125 ++++++++++++++++++
+ 2 files changed, 126 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 2/2] KVM: selftests: Test KVM_GET_MP_STATE with an L2 I/O completion pending
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+L2 does a REP INSL from a port that exits to userspace.  While vCPU0 is
+out of KVM_RUN, vCPU1 sends it an INIT, and userspace calls
+KVM_GET_MP_STATE before completing the I/O.  The INSL has to complete in
+L2, and L1 should then get the INIT VM-Exit.  Without the previous
+patch, L2's next instruction runs in L1's context.
+
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../kvm/x86/vmx_get_mpstate_pending_io_test.c | 102 ++++++++++++++++++
+ 2 files changed, 103 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 0/2] KVM: x86: Don't process INIT/SIPI in KVM_GET_MP_STATE while userspace I/O is pending
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+
+----------------------------------------------------------------------
+
+[PATCH 1/2] KVM: x86: Don't process INIT/SIPI in KVM_GET_MP_STATE while userspace I/O is pending
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+KVM_GET_MP_STATE calls kvm_apic_accept_events(), which calls
+kvm_check_nested_events() if INIT or SIPI is pending while the vCPU is
+in guest mode, and so can synthesize a nested VM-Exit.  If the vCPU
+exited to userspace in the middle of an L2 instruction, e.g. for PIO,
+the instruction is completed by vcpu->arch.complete_userspace_io at the
+start of the next KVM_RUN, which is then after the nested VM-Exit, i.e.
+against L1.  complete_emulated_pio() replays L2's emulation context,
+writing the data through L1's MMU and setting L1's RIP and RFLAGS to
+L2's, and complete_fast_pio_in() writes L1's RAX.
+
+Don't process INIT/SIPI in KVM_GET_MP_STATE while a userspace completion
+is pending.  KVM_RUN processes them after the completion, and a latched
+INIT is reported by KVM_GET_VCPU_EVENTS in the meantime.
+
+Fixes: 1c96dcceaeb3 ("KVM: x86: fix apic_accept_events vs check_nested_events")
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ arch/x86/kvm/x86.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 1/2] KVM: x86: Accept CS.L=1 outside 64-bit mode in KVM_SET_SREGS
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+kvm_is_valid_sregs() rejects CS.L=1 unless the vCPU is in 64-bit mode,
+but a guest can legitimately be in that state, and KVM_GET_SREGS then
+reports it:
+
+ - RSM loads CS's attributes from SMRAM without checking them against
+   the restored EFER/CR0, so an SMM handler can return to 32-bit
+   protected mode with CS.L=1.
+ - Nested VMRUN on SVM and nested VM-Enter on VMX (like hardware) only
+   reject CS.L together with CS.D in long mode, so L1 can run an L2
+   outside long mode with CS.L=1.
+
+Neither vendor cares about CS.L outside 64-bit mode, and the guest runs
+fine like that.  Userspace can't write back what it read, though:
+KVM_SET_SREGS fails with -EINVAL on the same vCPU and on a fresh one, so
+the VM can't be migrated or restored from a snapshot while it's in that
+state.
+
+The check goes back to when the emulator picked 64-bit mode based on CS.L
+alone.  init_emulate_ctxt() and is_64_bit_mode() now also require
+EFER.LMA.  Accept CS.L outside 64-bit mode rather than clearing it, as
+the bit isn't meaningless: activating long mode with CS.L=1 #GPs.
+
+Fixes: f29810335965 ("KVM/x86: Check input paging mode when cs.l is set")
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ arch/x86/kvm/regs.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 0/2] KVM: x86: Accept CS.L=1 outside 64-bit mode in KVM_SET_SREGS
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+
+----------------------------------------------------------------------
+
+[PATCH 2/2] KVM: selftests: Test the sregs round trip with CS.L=1 outside long mode
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+Get the vCPU into 32-bit protected mode with CS.L=1 in every way the
+host supports: RSM to an edited SMRAM state-save area, a nested SVM L2
+with CS.L=1, and a nested VMX L2 entered outside IA-32e mode with
+CS.L=1.  Then write the registers KVM_GET_SREGS returned back to the
+same vCPU and to a new one.  Without the previous patch both writes fail
+with -EINVAL.
+
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../selftests/kvm/x86/sregs_roundtrip_test.c  | 236 ++++++++++++++++++
+ 2 files changed, 237 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v7] KVM: x86/mmu: Wait for lockless SPTE walkers before freeing shadow pages
+Author: nanx95726 <nanx95726@gmail.com>
+
+
+Wait for vCPUs in READING_SHADOW_PAGE_TABLES before freeing zapped
+shadow pages when an arch remote TLB flush handles the flush without
+waiting for lockless shadow page table walkers.
+
+kvm_mmu_commit_zap_page() relies on kvm_flush_remote_tlbs() to publish
+its page table modifications and wait for all vCPUs that were walking
+shadow page tables locklessly before it frees the zapped shadow pages.
+On x86, kvm_flush_remote_tlbs() skips the KVM_REQ_TLB_FLUSH request and
+its wait whenever kvm_arch_flush_remote_tlbs() returns success, i.e.
+whenever kvm_x86_ops.flush_remote_tlbs() reports that it performed the
+TLB invalidation.
+
+The Hyper-V guest-mapping flush used by vmx when KVM runs as a Hyper-V
+L1 guest with nested virtualization (HV_X64_NESTED_GUEST_MAPPING_FLUSH,
+bit 18 of ms_hyperv.nested_features) is such a callback.  It invalidates
+TLB entries via a hypercall, but it does not synchronize with vCPUs in
+READING_SHADOW_PAGE_TABLES.  Consequently another vCPU can still be in
+shadow_page_table_clear_flood() and dereference a kvm_mmu_page through
+sptep_to_sp() after kvm_mmu_track_write() zapped and freed that shadow
+page.  The lockless walker then writes to sp->write_flooding_count in
+the freed kvm_mmu_page_header (a 4-byte write at offset 0x4c of a
+184-byte slab object), i.e. a use-after-free.
+
+Add kvm_flush_remote_tlbs_sync() for callers that need the arch remote
+TLB flush path to synchronize with lockless shadow page table walkers.
+When the architecture handles the flush, it waits for vCPUs in
+READING_SHADOW_PAGE_TABLES using the existing per-CPU cpu_kick_mask and
+a single smp_call_function_many() wait; otherwise the existing
+KVM_REQ_TLB_FLUSH wait is used.  Use the new helper only in
+kvm_mmu_commit_zap_page(), so other full flushes and range/per-SPTE
+flushes that do not free shadow pages do not pay this cost; this also
+covers large range flushes that fall back to a full flush, and any
+future arch flush callback.  Do not kick vCPUs in IN_GUEST_MODE: such
+vCPUs can only start a lockless walk after exiting guest mode, and
+smp_store_mb() in walk_shadow_page_lockless_begin() orders the walk
+against page table modifications.
+
+Fixes: b08660e59dbd ("KVM: x86: Add tlb remote flush callback in kvm_x86_ops.")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+---
+ arch/x86/kvm/mmu/mmu.c   | 17 ++++------
+ include/linux/kvm_host.h |  1 +
+ virt/kvm/kvm_main.c      | 72 ++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 77 insertions(+), 13 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v6] KVM: x86/mmu: Wait for lockless SPTE walkers before freeing shadow pages
+Author: nanx95726 <nanx95726@gmail.com>
+
+
+Wait for vCPUs in READING_SHADOW_PAGE_TABLES before freeing zapped
+shadow pages when an arch remote TLB flush handles the flush without
+waiting for lockless shadow page table walkers.
+
+kvm_mmu_commit_zap_page() relies on kvm_flush_remote_tlbs() to publish
+its page table modifications and wait for all vCPUs that were walking
+shadow page tables locklessly before it frees the zapped shadow pages.
+On x86, kvm_flush_remote_tlbs() skips the KVM_REQ_TLB_FLUSH request and
+its wait whenever kvm_arch_flush_remote_tlbs() returns success, i.e.
+whenever kvm_x86_ops.flush_remote_tlbs() reports that it performed the
+TLB invalidation.
+
+The Hyper-V guest-mapping flush used by vmx when KVM runs as a Hyper-V
+L1 guest with nested virtualization (HV_X64_NESTED_GUEST_MAPPING_FLUSH,
+bit 18 of ms_hyperv.nested_features) is such a callback.  It invalidates
+TLB entries via a hypercall, but it does not synchronize with vCPUs in
+READING_SHADOW_PAGE_TABLES.  Consequently another vCPU can still be in
+shadow_page_table_clear_flood() and dereference a kvm_mmu_page through
+sptep_to_sp() after kvm_mmu_track_write() zapped and freed that shadow
+page.  The lockless walker then writes to sp->write_flooding_count in
+the freed kvm_mmu_page_header (a 4-byte write at offset 0x4c of a
+184-byte slab object), i.e. a use-after-free.
+
+Add kvm_flush_remote_tlbs_sync() for callers that need the arch remote
+TLB flush path to synchronize with lockless shadow page table walkers.
+When the architecture handles the flush, it waits for vCPUs in
+READING_SHADOW_PAGE_TABLES using the existing per-CPU cpu_kick_mask and
+a single smp_call_function_many() wait; otherwise the existing
+KVM_REQ_TLB_FLUSH wait is used.  Use the new helper only in
+kvm_mmu_commit_zap_page(), so other full flushes and range/per-SPTE
+flushes that do not free shadow pages do not pay this cost; this also
+covers large range flushes that fall back to a full flush, and any
+future arch flush callback.  Do not kick vCPUs in IN_GUEST_MODE: such
+vCPUs can only start a lockless walk after exiting guest mode, and
+smp_store_mb() in walk_shadow_page_lockless_begin() orders the walk
+against page table modifications.
+
+Fixes: b08660e59dbd ("KVM: x86: Add tlb remote flush callback in kvm_x86_ops.")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+---
+ arch/x86/kvm/mmu/mmu.c   | 17 ++++----
+ include/linux/kvm_host.h |  1 +
+ virt/kvm/kvm_main.c      | 88 +++++++++++++++++++++++++++++++++-------
+ 3 files changed, 82 insertions(+), 24 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5] KVM: x86/mmu: Wait for lockless SPTE walkers before freeing shadow pages
+Author: nanx95726 <nanx95726@gmail.com>
+
+
+Wait for vCPUs in READING_SHADOW_PAGE_TABLES before freeing zapped
+shadow pages when an arch remote TLB flush handles the flush without
+waiting for lockless shadow page table walkers.
+
+kvm_mmu_commit_zap_page() relies on kvm_flush_remote_tlbs() to publish
+its page table modifications and wait for all vCPUs that were walking
+shadow page tables locklessly before it frees the zapped shadow pages.
+On x86, kvm_flush_remote_tlbs() skips the KVM_REQ_TLB_FLUSH request and
+its wait whenever kvm_arch_flush_remote_tlbs() returns success, i.e.
+whenever kvm_x86_ops.flush_remote_tlbs() reports that it performed the
+TLB invalidation.
+
+The Hyper-V guest-mapping flush used by vmx when KVM runs as a Hyper-V
+L1 guest with nested virtualization (HV_X64_NESTED_GUEST_MAPPING_FLUSH,
+bit 18 of ms_hyperv.nested_features) is such a callback.  It invalidates
+TLB entries via a hypercall, but it does not synchronize with vCPUs in
+READING_SHADOW_PAGE_TABLES.  Consequently another vCPU can still be in
+shadow_page_table_clear_flood() and dereference a kvm_mmu_page through
+sptep_to_sp() after kvm_mmu_track_write() zapped and freed that shadow
+page.  The lockless walker then writes to sp->write_flooding_count in
+the freed kvm_mmu_page_header (a 4-byte write at offset 0x4c of a
+184-byte slab object), i.e. a use-after-free.
+
+Add kvm_flush_remote_tlbs_sync() for callers that need the arch remote
+TLB flush path to synchronize with lockless shadow page table walkers.
+When the architecture handles the flush, it waits for vCPUs in
+READING_SHADOW_PAGE_TABLES using the existing per-CPU cpu_kick_mask and
+a single smp_call_function_many() wait; otherwise the existing
+KVM_REQ_TLB_FLUSH wait is used.  Use the new helper only in
+kvm_mmu_commit_zap_page(), so full flushes and range/per-SPTE flushes
+that do not free shadow pages do not pay this cost.  Do not kick vCPUs
+in IN_GUEST_MODE: such vCPUs can only start a lockless walk after
+exiting guest mode, and smp_store_mb() in
+walk_shadow_page_lockless_begin() orders the walk against page table
+modifications.
+
+Fixes: b08660e59dbd ("KVM: x86: Add tlb remote flush callback in kvm_x86_ops.")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+---
+ arch/x86/kvm/mmu/mmu.c   | 13 +++-----
+ include/linux/kvm_host.h |  1 +
+ virt/kvm/kvm_main.c      | 71 ++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 74 insertions(+), 11 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v4] KVM: x86/mmu: Wait for lockless SPTE walkers after Hyper-V TLB flush
+Author: nanx95726 <nanx95726@gmail.com>
+
+
+Wait for vCPUs in READING_SHADOW_PAGE_TABLES after a successful Hyper-V
+full-range guest-mapping flush when the MMU may have shadow pages.
+
+kvm_mmu_commit_zap_page() relies on kvm_flush_remote_tlbs() to publish
+its page table modifications and wait for all vCPUs that were walking
+shadow page tables locklessly in READING_SHADOW_PAGE_TABLES mode before
+it frees the zapped shadow pages.  On x86, kvm_flush_remote_tlbs() skips
+the KVM_REQ_TLB_FLUSH request and its wait whenever
+kvm_arch_flush_remote_tlbs() returns success, i.e. whenever
+kvm_x86_ops.flush_remote_tlbs() reports that it performed the TLB
+invalidation.
+
+The Hyper-V guest-mapping flush used by vmx when KVM runs as a Hyper-V
+L1 guest with nested virtualization (HV_X64_NESTED_GUEST_MAPPING_FLUSH,
+bit 18 of ms_hyperv.nested_features) is such a callback.  It invalidates
+TLB entries via a hypercall, but it does not synchronize with vCPUs in
+READING_SHADOW_PAGE_TABLES.  Consequently another vCPU can still be in
+shadow_page_table_clear_flood() and dereference a kvm_mmu_page through
+sptep_to_sp() after kvm_mmu_track_write() zapped and freed that shadow
+page.  The lockless walker then writes to sp->write_flooding_count in
+the freed kvm_mmu_page_header (a 4-byte write at offset 0x4c of a
+184-byte slab object), i.e. a use-after-free.
+
+Fix this in __hv_flush_remote_tlbs_range() by waiting for vCPUs in
+READING_SHADOW_PAGE_TABLES after a successful full flush when
+kvm_memslots_have_rmaps() is true.  Skip range flushes so per-SPTE
+flushes and hugepage recovery do not pay this cost, and skip failed
+flushes because the generic kvm_flush_remote_tlbs() fallback to
+KVM_REQ_TLB_FLUSH already waits for lockless walkers.
+
+Add a dedicated kvm_wait_for_lockless_walkers() helper in common KVM
+that batches the target CPUs in the existing per-CPU cpu_kick_mask and
+waits with one smp_call_function_many().  The helper does not kick vCPUs
+in IN_GUEST_MODE: such vCPUs can only start a lockless walk after
+exiting guest mode, and smp_store_mb() in
+walk_shadow_page_lockless_begin() orders the walk against page table
+modifications.
+
+Fixes: b08660e59dbd ("KVM: x86: Add tlb remote flush callback in kvm_x86_ops.")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+---
+ arch/x86/kvm/kvm_onhyperv.c |  5 +++++
+ include/linux/kvm_host.h    |  1 +
+ virt/kvm/kvm_main.c         | 40 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 46 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v3] KVM: x86/mmu: Wait for lockless SPTE walkers before freeing shadow pages
+Author: nanx95726 <nanx95726@gmail.com>
+
+
+Wait for vCPUs in READING_SHADOW_PAGE_TABLES before freeing zapped
+shadow pages when an arch remote TLB flush handles the flush without
+waiting for lockless shadow page table walkers.
+
+kvm_mmu_commit_zap_page() relies on kvm_flush_remote_tlbs() to publish
+its page table modifications and wait for all vCPUs that were walking
+shadow page tables locklessly before it frees the zapped shadow pages.
+On x86, kvm_flush_remote_tlbs() skips the KVM_REQ_TLB_FLUSH request and
+its wait whenever kvm_arch_flush_remote_tlbs() returns success, i.e.
+whenever kvm_x86_ops.flush_remote_tlbs() reports that it performed the
+TLB invalidation.
+
+The Hyper-V guest-mapping flush used by vmx when KVM runs as a Hyper-V
+L1 guest with nested virtualization (HV_X64_NESTED_GUEST_MAPPING_FLUSH,
+bit 18 of ms_hyperv.nested_features) is such a callback.  It invalidates
+TLB entries via a hypercall, but it does not synchronize with vCPUs in
+READING_SHADOW_PAGE_TABLES.  Consequently another vCPU can still be in
+shadow_page_table_clear_flood() and dereference a kvm_mmu_page through
+sptep_to_sp() after kvm_mmu_track_write() zapped and freed that shadow
+page.  The lockless walker then writes to sp->write_flooding_count in
+the freed kvm_mmu_page_header (a 4-byte write at offset 0x4c of a
+184-byte slab object), i.e. a use-after-free.
+
+Return whether the architecture handled the TLB flush from
+kvm_flush_remote_tlbs() and, when it did, wait for vCPUs that were in
+READING_SHADOW_PAGE_TABLES before kvm_mmu_commit_zap_page() frees the
+shadow pages.  Wait only at the shadow page freeing site, not on every
+arch remote TLB flush, so range and per-SPTE flushes and TDP MMU flushes
+do not pay for lockless shadow page table walkers.  Batch the IPIs for
+all target vCPUs into one smp_call_function_many() wait via
+kvm_make_vcpus_request_mask().
+
+Do not wait for vCPUs in IN_GUEST_MODE; they can only start a lockless
+walk after exiting guest mode, and smp_store_mb() in
+walk_shadow_page_lockless_begin() orders the walk against page table
+modifications.  When kvm_flush_remote_tlbs() falls back to
+KVM_REQ_TLB_FLUSH, its existing wait already provides the required
+synchronization, so skip the extra wait.
+
+Fixes: b08660e59dbd ("KVM: x86: Add tlb remote flush callback in kvm_x86_ops.")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+---
+ arch/x86/kvm/mmu/mmu.c   | 47 +++++++++++++++++++++++++++++++++-------
+ include/linux/kvm_host.h |  2 +-
+ virt/kvm/kvm_main.c      | 15 ++++++++++---
+ 3 files changed, 52 insertions(+), 12 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v2] KVM: x86/mmu: Wait for lockless SPTE walkers after Hyper-V TLB flush
+Author: nanx95726 <nanx95726@gmail.com>
+
+
+Wait for vCPUs that are walking shadow page tables locklessly in the
+Hyper-V guest-mapping flush path, before returning to the caller that may
+free shadow pages.
+
+kvm_mmu_commit_zap_page() relies on kvm_flush_remote_tlbs() to publish
+its page table modifications and wait for all vCPUs that were walking
+shadow page tables locklessly in READING_SHADOW_PAGE_TABLES mode before
+it frees the zapped shadow pages.  On x86, kvm_flush_remote_tlbs() skips
+the KVM_REQ_TLB_FLUSH request and its wait whenever
+kvm_arch_flush_remote_tlbs() returns success, i.e. whenever
+kvm_x86_ops.flush_remote_tlbs() reports that it performed the TLB
+invalidation.
+
+The Hyper-V guest-mapping flush used by vmx when KVM runs as a Hyper-V
+L1 guest with nested virtualization (HV_X64_NESTED_GUEST_MAPPING_FLUSH,
+bit 18 of ms_hyperv.nested_features) is such a callback.  It invalidates
+TLB entries via a hypercall, but it does not synchronize with vCPUs in
+READING_SHADOW_PAGE_TABLES.  Consequently another vCPU can still be in
+shadow_page_table_clear_flood() and dereference a kvm_mmu_page through
+sptep_to_sp() after kvm_mmu_track_write() zapped and freed that shadow
+page.  The lockless walker then writes to sp->write_flooding_count in
+the freed kvm_mmu_page_header (a 4-byte write at offset 0x4c of a
+184-byte slab object), i.e. a use-after-free.
+
+Fix this in the Hyper-V flush callback: after a successful flush, if the
+MMU may have shadow pages (kvm_memslots_have_rmaps()), wait for vCPUs in
+READING_SHADOW_PAGE_TABLES.  Do not kick vCPUs in IN_GUEST_MODE, as a
+vCPU can only start a lockless walk after exiting guest mode, and
+smp_store_mb() in walk_shadow_page_lockless_begin() orders the walk
+against page table modifications.  If the hypercall fails, the generic
+kvm_flush_remote_tlbs() fallback to KVM_REQ_TLB_FLUSH already waits for
+lockless walkers.
+
+Fixes: b08660e59dbd ("KVM: x86: Add tlb remote flush callback in kvm_x86_ops.")
+Cc: stable@vger.kernel.org
+Signed-off-by: Hang Nan <nanx95726@gmail.com>
+---
+ arch/x86/kvm/kvm_onhyperv.c |  5 +++++
+ arch/x86/kvm/mmu.h          |  2 ++
+ arch/x86/kvm/mmu/mmu.c      | 33 +++++++++++++++++++++++++++++++++
+ 3 files changed, 40 insertions(+)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From cd1dca07f5 to 5c613e6d19
+KVM mailing list update from cd1dca07f5 to 5c613e6d19
+
+Top 15 contributor Email domains (Based on Email Body)
+
+
+Top 15 contributors (Based on Email Body)
+
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
