@@ -1,0 +1,1883 @@
+
+On /root/mail/repo:
+From b7de26b490 to 1f45ff05ae
+KVM mailing list update from b7de26b490 to 1f45ff05ae
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     87 huawei.com
+      7 cispa.de
+      5 sjtu.edu.cn
+      5 google.com
+      3 samsung.com
+      3 gmail.com
+      1 loongson.cn
+      1 kylinos.cn
+      1 kernel.org
+      1 jamessawyer.co.uk
+      1 illinois.edu
+
+Top 15 contributors (Based on Email Body)
+
+     73  Kunkun Jiang <jiangkunkun@huawei.com>
+      7  Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+      6  Xiaodong Xie <xiexiaodong16@huawei.com>
+      5  Mina Almasry <almasrymina@google.com>
+      4  Qinxiong Yang <yangqinxiong@huawei.com>
+      4  Muliang Shou <muliang.shou@sjtu.edu.cn>
+      3  Tong Lu <lutong14@huawei.com>
+      3  James Widner <jameswidner2@gmail.com>
+      3  Daejun Park <daejun7.park@samsung.com>
+      1  Yuyi Hu <huyuyi1@huawei.com>
+      1  Weidong Wang <weidongw@illinois.edu>
+      1  Tao Cui <cuitao@kylinos.cn>
+      1  "muliang.shou" <muliang.shou@sjtu.edu.cn>
+      1  James Sawyer <james@jamessawyer.co.uk>
+      1  Daejun Park via B4 Relay <devnull+daejun7.park.samsung.com@kernel.org>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: arm64: pvm: Add a static key for PVM mode
+[RFC PATCH 01/86] KVM: arm64: pvm: Add a static key for PVM mode
+Author: Kunkun Jiang <jiangkunkun@huawei.com>
+
+Pagetable-based Virtual Machine (PVM) lets an arm64 host run an
+AArch64 guest without a usable EL2. The host kernel runs at EL1.
+Both the guest kernel and its userspace execute at physical EL0.
+
+An nVHE host kernel also runs at EL1. It can issue a hypercall to EL2,
+whereas a PVM host must call the host implementation directly. Add an
+initially disabled static key and an is_pvm_mode() helper so KVM can
+select the call path. The helper returns false in nVHE hypervisor code.
+
+Signed-off-by: Kunkun Jiang <jiangkunkun@huawei.com>
+---
+ arch/arm64/include/asm/virt.h |  9 +++++++++
+ arch/arm64/kvm/Makefile       |  2 ++
+ arch/arm64/kvm/pvm/pvm.c      | 11 +++++++++++
+ 3 files changed, 22 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Run guests at EL0 when EL2 is unavailable (PVM)
+[RFC PATCH 00/86] KVM: arm64: Run guests at EL0 when EL2 is unavailable (PVM)
+Author: Kunkun Jiang <jiangkunkun@huawei.com>
+
+Hi all,
+
+Running KVM-based sandboxes inside an arm64 cloud VM (L1) normally
+requires access to virtual EL2. The underlying CPU may lack support
+for nested virtualization, or the cloud provider may not expose
+virtual EL2 to L1.
+
+This RFC introduces PVM (Pagetable-based Virtual Machine), a new
+KVM/arm64 mode that allows a VMM in L1 to run an AArch64 guest
+(L2) through /dev/kvm without virtual EL2 or changes to the
+underlying hypervisor (L0). The name PVM is borrowed from the
+x86 proposal [1].
+
+In PVM mode, the L1 kernel runs at EL1, while both the L2 kernel and
+L2 userspace execute at physical EL0. KVM tracks the virtual exception
+level of each vCPU in software and uses stage-1 shadow page tables to
+translate L2 virtual addresses directly to L1 physical addresses.
+
+          +--------------+   +-----------------+-----------------+
+  HW EL0  | L1 userspace |   |  L2 userspace   |    L2 kernel    |
+          |     VMM      |   |  (virtual EL0)  |  (virtual EL1)  |
+          +--------------+   +-----------------+-----------------+
+                |  ^               |   ^             |   ^
+        KVM_RUN |  | return  traps |   | ERET  traps |   | ERET
+                v  |               v   |             v   |
+          +------------------------------------------------------+
+  HW EL1  |         L1 Linux with KVM/arm64 in PVM mode          |
+          |  EL1 vectors  |  vCPU state  |  stage-1 shadow MMU   |
+          +------------------------------------------------------+
+
+          +------------------------------------------------------+
+  HW EL2  |        L0 hypervisor (no virtual EL2 for L1)         |
+          +------------------------------------------------------+
+
+The VMM uses the existing KVM ioctls to create the VM, register
+memory and run vCPUs. PVM reuses the KVM vCPU run loop, memory slots
+and VGIC interrupt handling. On KVM_RUN, KVM enters L2 with ERET and
+handles traps from L2, including accesses to EL1 system registers.
+
+The L2 kernel requires no PVM-specific changes. For example, an SVC
+from L2 userspace traps to L1. KVM saves the return address and
+PSTATE in the guest's ELR_EL1 and SPSR_EL1, then resumes the L2
+kernel at its synchronous exception vector. The L2 kernel's ERET
+traps to L1, where KVM emulates the return to L2 userspace.
+
+This RFC is based on v7.4-rc4, which we used for development and
+testing. Patches 1-67 are sufficient to boot Linux in L2. For
+testing, please apply all 86 patches to L1. The full series
+includes fast paths for common traps and shadow MMU optimizations.
+
+The series can also be fetched from
+
+  https://github.com/kunkun-jiang/linux-arm64-pvm.git pvm-rfc-v1
+
+Shadow page tables and isolation
+================================
+
+Without virtual EL2, L1 cannot use stage-2 translation for L2.
+On a shadow fault with the L2 MMU enabled, KVM walks the L2 page
+tables in software to obtain the intermediate physical address
+(IPA). For guest RAM, KVM resolves the IPA through a memory slot
+and installs a 4 KiB shadow mapping to the backing page in L1.
+
+The L1 exception vectors must remain accessible while the shadow
+tables are active. The shadow TTBR1 root therefore maps both
+kernels. With 4 KiB pages and 48-bit virtual addresses in L1, the
+last entry covers the upper 512 GiB. Reserving this entry for L2
+allows a 39-bit L2 kernel to retain its usual virtual address layout.
+CONFIG_KVM_PVM=y reserves this range at build time, even if PVM is
+disabled at boot.
+
+PVM sets APTable[0] and UXNTable in the table descriptors copied
+from L1. These bits prevent data accesses and instruction fetches
+at physical EL0 through the L1 mappings while preserving EL1 access.
+
+PVM sets TCR_EL1.E0PD1 while running L2 userspace to prevent access
+to the L2 kernel address space. It clears E0PD1 on entry to the L2
+kernel, which also executes at physical EL0.
+
+Shadow mappings combine the permissions required by virtual EL0
+and EL1. PVM therefore cannot enforce the usual hardware privilege
+boundary between the L2 kernel and its userspace.
+
+PVM aims to protect L1 and other L2 VMs from a compromised sandbox.
+Within a sandbox, the L2 kernel and its userspace form a single
+trust domain. Mutually untrusted workloads require separate VMs.
+
+Host and guest configuration
+============================
+
+PVM requires an L1 host without virtual EL2. If EL2 is available,
+KVM selects its usual hardware backend. L1 requires 16-bit ASIDs,
+FEAT_E0PD and hierarchical permissions for TTBR1 (TCR_EL1.HPD1 = 0).
+PVM cannot run if L0 exposes FEAT_S1PIE or FEAT_S1POE to L1, even
+if the L1 kernel leaves these features disabled.
+
+Build the patched L1 kernel with the following options enabled.
+
+    CONFIG_ARM64_4K_PAGES=y
+    CONFIG_ARM64_VA_BITS_48=y
+    CONFIG_ARM64_E0PD=y
+    CONFIG_VIRTUALIZATION=y
+    CONFIG_KVM=y
+    CONFIG_KVM_PVM=y
+
+Boot L1 with kvm-arm.mode=pvm on the kernel command line. Check
+dmesg for "PVM mode initialized successfully" and verify that the
+VMM can open /dev/kvm.
+
+For L2, build a little-endian arm64 Linux Image with
+CONFIG_ARM64_4K_PAGES=y and CONFIG_ARM64_VA_BITS_39=y.
+
+Both kernels must use the same CONFIG_ARM64_MTE setting, as this
+option affects how Linux programs TCR_EL1.TBI1. If L1 sets TBI1,
+L2 must also set it when enabling its MMU. PVM does not expose MTE
+to L2 in either configuration.
+
+The following example boots L2 from L1 using QEMU and an arm64
+initramfs (rootfs.cpio) containing /init. QEMU directs the guest
+console to the current terminal.
+
+    qemu-system-aarch64 -machine virt,gic-version=3 -accel kvm \
+        -cpu host -smp 1 -m 1G -nographic -monitor none -nic none \
+        -kernel Image -initrd rootfs.cpio \
+        -append 'console=ttyAMA0 rdinit=/init'
+
+Current limitations
+===================
+
+This initial implementation targets AArch64 Linux guests. Support
+for several KVM features has been deferred to limit the scope of
+the series.
+
+  - The L2 kernel must run in virtual EL1h and L2 userspace in
+    EL0t. PVM keeps SCTLR_EL1.A clear and does not expose PMUv3,
+    SVE, pointer authentication, BTI, hardware debugging or
+    virtual EL2 to L2.
+
+  - PVM reports ID_AA64MMFR2_EL1.IDS as zero and injects UNDEF
+    when L2 userspace reads a privileged ID register. This limits
+    the guest CPU model, as Armv8.4-A and later require FEAT_IDST.
+
+  - The VMM must create an in-kernel GICv3 before the first
+    KVM_RUN. PVM emulates the CPU interface in software and
+    supports only Group 1 interrupts with EOImode = 0.
+
+  - PVM implements one timer per vCPU. The physical and virtual
+    timer registers in L2 refer to the same timer, which signals
+    interrupts only through the virtual timer PPI. KVM exposes
+    only the virtual timer registers to the VMM in PVM mode.
+    The VMM must use these registers to save and restore timer
+    state.
+
+  - With a 48-bit IPA space, the upper 512 GiB must remain outside
+    all memory slots. PVM does not support guest_memfd.
+
+  - PVM supports bitmap-based dirty logging only. Dirty rings and
+    manual dirty log protection are unavailable. The VMM must pause
+    all vCPUs and other guest memory writers before reading the
+    bitmap and keep them paused until it has saved guest memory.
+
+Documentation/virt/kvm/arm/pvm.rst describes the requirements in
+more detail, including the MMIO accesses that may require userspace
+emulation.
+
+Patch organization
+==================
+
+  01-67  Functional implementation
+
+    01-16  Switch host and guest state on L2 entry and exit
+    17-21  Reflect exceptions and emulate HVC and ERET
+    22-32  Emulate system registers and filter guest features
+    33-37  Emulate the GICv3 CPU interface and deliver interrupts
+    38-43  Emulate timers and counters
+    44-50  Set up shadow page tables and manage shadow contexts
+    51-53  Walk guest page tables, handle faults and switch shadow roots
+    54-57  Handle host mapping changes, dirty logging and cache sync
+    58-62  Handle instruction fetches, TLBI, AT, DC IVAC and MMIO
+    63-67  Restrict guest features and enable PVM on eligible hosts
+
+  68     Proposed sysfs interface
+
+    /sys/module/kvm/pvm/mmus_per_vcpu controls the size of the
+    VM-wide pool of user shadow contexts. The default is eight
+    contexts per vCPU. KVM reads the setting at VM creation, so
+    subsequent changes affect only new VMs.
+
+  69-86  Optimizations
+
+    69-73  Add fast paths for common traps in the vCPU run loop
+    74-76  Allocate private ASIDs and reduce TLB flushes on switches
+    77-79  Index shadow mappings to limit host-side invalidations
+    80-85  Limit shadow invalidation when emulating guest TLBIs
+    86     Limit TLB maintenance after shadow mapping updates
+
+The series also affects the arm64 memory layout and CPU setup.
+Patch 49 reserves the L2 kernel VA range. Patch 50 retains the
+host page tables shared with PVM across memory hot-remove. Patch 67
+changes the selection of Spectre-v2 mitigation vectors.
+
+Patch 74 changes the arm64 ASID allocator. On hosts with 16-bit
+ASIDs and no usable EL2, requesting PVM at boot reserves the upper
+half of the ASID space even if PVM initialization later fails.
+
+Patch 55 adds a hook to the KVM core so that PVM can write-protect
+shadow mappings once per dirty-log batch. Patches 63 and 64 allow
+architectures to opt out of dirty rings, manual dirty log protection
+and guest_memfd, which the PVM shadow MMU does not support.
+
+On a Kunpeng HIP09, we booted Linux v7.4-rc4 in L2 and tested shadow
+page table updates, concurrent memory slot changes and TLB
+invalidation across multiple vCPUs.
+
+CPU performance
+===============
+
+We used UnixBench 6.0.1 to compare two configurations on the same
+system.
+
+L0 ran KVM in VHE mode in both configurations. For the baseline,
+L0 ran the benchmark VM directly. For PVM, L0 ran an L1 VM without
+virtual EL2, and KVM in L1 ran the benchmark VM at L2.
+
+  Setup  VM                vCPUs     RAM
+  KVM    L1 benchmark VM       4   8 GiB
+  PVM    L1 PVM host          16  32 GiB
+         L2 benchmark VM       4   8 GiB
+
+L0 and the L1 PVM host ran the same kernel image, built with
+CONFIG_KVM_PVM=y.
+L0 backed the PVM host's 32 GiB of memory with 2 MiB huge pages.
+L2 used 8 GiB of that memory.
+
+Both benchmark VMs used the same Linux v7.4-rc4 kernel and initramfs
+and ran with 4 KiB pages. CONFIG_ARM64_MTE was disabled in both the
+L1 and L2 kernels.
+
+Each VM had one NUMA node, one socket and one thread per core.
+We pinned the 16 vCPUs of the L1 PVM host to 16 distinct physical
+cores on one NUMA node and allocated all 32 GiB of its memory on
+that node. QEMU's main and helper threads ran on separate cores.
+
+For each run, we booted a fresh benchmark VM and executed the
+following commands.
+
+  ./Run -i 3 -c 1 dhry2reg whetstone-double
+  ./Run -i 3 -c 4 dhry2reg whetstone-double
+
+Each score is the median UnixBench index over five runs per
+configuration. The loss is 100 * (1 - PVM / KVM), calculated from
+the two medians.
+
+  Test          Copies       KVM       PVM    Loss
+  Dhrystone          1    6137.8    5957.3   2.94%
+  Whetstone          1    1633.9    1592.6   2.53%
+  Dhrystone          4   24325.1   23611.5   2.93%
+  Whetstone          4    6476.4    6331.3   2.24%
+
+Dhrystone and Whetstone spend most of their time in guest userspace.
+These results are not representative of overall PVM performance.
+Workloads that frequently trap to L1 incur substantially higher
+overhead in the current implementation.
+
+Several important performance optimizations, including PVCS and
+direct-switch, are outside the scope of this RFC. We plan to
+conduct a more comprehensive performance evaluation once these
+optimizations are in place.
+
+Future work
+===========
+
+We plan to extend PVM's feature set and improve guest performance
+by reducing virtualization overhead.
+
+  - PVCS would provide a per-vCPU page shared between KVM and a
+    modified L2 kernel. The kernel could store its current task
+    pointer in a field reserved for its own use. Loading the pointer
+    from memory would avoid the trap to L1 on a read of SP_EL0.
+
+  - With direct-switch, SVC and ERET would still trap to L1. The
+    L1 exception handlers could resume L2 directly, bypassing the
+    vCPU run loop. An ERET with a pending IRQ or SError would still
+    follow the normal path. This optimization would require no
+    changes to L2.
+
+  - To support L2 kernels built with CONFIG_ARM64_VA_BITS_48=y,
+    L1 could pass the bounds of the reserved virtual address range
+    to L2 at boot. The L2 kernel would then adjust its virtual
+    address layout to fit within that range.
+
+  - ...
+
+Questions for reviewers
+=======================
+
+  1. PVM allows cloud tenants to isolate sandboxes in separate KVM
+     guests within a single cloud VM. It requires neither virtual EL2
+     nor changes to the underlying hypervisor. Would the KVM/arm64
+     community be open to supporting PVM upstream?
+
+  2. Is it acceptable for the L2 kernel and its userspace to share
+     a single trust domain if each sandbox runs in a separate VM?
+     Are there other architectural constraints that would preclude
+     upstream support for PVM?
+
+  3. If this approach is suitable for KVM/arm64, which issues
+     should take priority in the next revision?
+
+[1] x86 PVM proposal
+    https://lore.kernel.org/lkml/20240226143630.33643-1-jiangshanlai@gmail.com/
+
+Thanks,
+Kunkun
+
+Kunkun Jiang (72):
+  KVM: arm64: pvm: Add a static key for PVM mode
+  KVM: arm64: pvm: Call VHE helpers directly from EL1
+  KVM: arm64: pvm: Add guest context-switch assembly for EL1 hosts
+  KVM: arm64: pvm: Define EL1 exception vectors for guest exits
+  KVM: arm64: pvm: Install EL1 vectors around the PVM guest run
+  KVM: arm64: pvm: Preserve the virtual PSTATE mode across guest runs
+  KVM: arm64: pvm: Switch the virtual SP_EL1 through SP_EL0
+  KVM: arm64: pvm: Keep guest DAIF masks in the vCPU context
+  KVM: arm64: pvm: Add vCPU load and put operations for EL1 hosts
+  KVM: arm64: pvm: Load guest FPSIMD state before entry
+  KVM: arm64: pvm: Context-switch CPACR_EL1
+  KVM: arm64: pvm: Context-switch SCTLR_EL1 across the guest run loop
+  KVM: arm64: pvm: Save and clear the host generic authentication key
+  KVM: arm64: pvm: Disable host debug events during guest execution
+  KVM: arm64: pvm: Skip VDISR_EL2 save and restore
+  KVM: arm64: pvm: Reflect SVC, BRK and PC/SP alignment faults to EL1
+  KVM: arm64: pvm: Fetch guest instructions on UNKNOWN exceptions
+  KVM: arm64: pvm: Emulate guest HVC instructions
+  KVM: arm64: pvm: Emulate ERET
+  KVM: arm64: pvm: Deliver pending virtual SErrors at guest entry
+  KVM: arm64: pvm: Handle system register traps and SYS instructions
+  KVM: arm64: pvm: Emulate EL1 exception state registers
+  KVM: arm64: pvm: Emulate CurrentEL, SPSel and SP_EL0
+  KVM: arm64: pvm: Virtualize guest DAIF accesses
+  KVM: arm64: pvm: Emulate thread and context ID registers
+  KVM: arm64: pvm: Initialize a software GICv3 without EL2
+  KVM: arm64: pvm: Emulate ISR_EL1 accesses
+  KVM: arm64: pvm: Emulate guest timer and counter accesses
+  KVM: arm64: pvm: Expose the virtual timer and its IRQ to userspace
+  KVM: arm64: pvm: Use the guest counter offset for PTP
+  KVM: arm64: pvm: Decouple shadow page table geometry from IPA size
+  KVM: arm64: pvm: Encode shadow permissions in stage-1 descriptors
+  KVM: arm64: pvm: Use EL1 TLB maintenance for shadow tables
+  KVM: arm64: pvm: Manage the lifetime of the user shadow MMU pool
+  KVM: arm64: pvm: Pin and reclaim user translation contexts
+  KVM: arm64: Add CONFIG_KVM_PVM to reserve the last TTBR1 PGD entry
+  KVM: arm64: pvm: Manage shadow roots for guest kernel mappings
+  KVM: arm64: pvm: Walk guest stage-1 tables
+  KVM: arm64: pvm: Install shadow mappings on guest faults
+  KVM: arm64: pvm: Switch shadow translation state at guest entry
+  KVM: arm64: pvm: Invalidate shadow aliases on host mapping changes
+  KVM: arm64: pvm: Write-protect shadow mappings after a dirty-log batch
+  KVM: arm64: pvm: Treat GFNs as young for MMU notifier aging
+  KVM: arm64: pvm: Synchronize guest caches across shadow contexts
+  KVM: arm64: pvm: Retry failed instruction fetches through guest memory
+  KVM: arm64: pvm: Emulate basic EL1 TLBI operations
+  KVM: arm64: pvm: Emulate AT S1E1R with the guest walker
+  KVM: arm64: pvm: Emulate DC IVAC and reflect EL0 cache traps
+  KVM: arm64: pvm: Recover missing MMIO abort syndrome information
+  KVM: Allow architectures to restrict dirty logging modes
+  KVM: arm64: pvm: Restrict memory backing and pre-fault requests
+  KVM: arm64: pvm: Limit guest features to the EL1 execution model
+  KVM: arm64: pvm: Reject SError injection with a syndrome
+  KVM: arm64: pvm: Enable PVM on compatible EL1 hosts
+  KVM: arm64: pvm: Set the user shadow pool multiplier for new VMs
+  KVM: arm64: pvm: Handle common sysreg traps in the vCPU run loop
+  KVM: arm64: pvm: Deliver guest SVCs in the vCPU run loop
+  KVM: arm64: pvm: Emulate guest ERET in the vCPU run loop
+  KVM: arm64: pvm: Handle counter reads in the vCPU run loop
+  KVM: arm64: pvm: Allocate private hardware ASIDs for shadow
+    translations
+  KVM: arm64: pvm: Scope shadow TLB invalidation to the affected
+    contexts
+  KVM: arm64: pvm: Reduce full TLB flushes around TTBR switches
+  KVM: arm64: pvm: Index shadow leaves and page-table dependencies
+  KVM: arm64: pvm: Invalidate shadow mappings through reverse indices
+  KVM: arm64: pvm: Batch TLB maintenance for reverse-map invalidation
+  KVM: arm64: pvm: Scope single-address guest TLB invalidations
+  KVM: arm64: pvm: Preserve global mappings on guest ASID invalidation
+  KVM: arm64: pvm: Skip ASID walks of proven global-only kernel shadows
+  KVM: arm64: pvm: Batch TLB maintenance when removing ASID mappings
+  KVM: arm64: pvm: Emulate range and Outer Shareable TLBIs
+  KVM: arm64: pvm: Batch targeted invalidation of kernel shadow ranges
+  KVM: arm64: pvm: Limit TLB maintenance after a shadow leaf fault
+
+Qinxiong Yang (4):
+  KVM: arm64: pvm: Use EL1 state for exception recovery and panic
+  KVM: arm64: pvm: Emulate the GICv3 CPU interface
+  KVM: arm64: Dispatch pending AArch64 EL1 IRQ exceptions
+  KVM: arm64: pvm: Deliver VGIC interrupts without hardware LRs
+
+Tong Lu (3):
+  KVM: arm64: pvm: Back the guest virtual timer with an hrtimer
+  KVM: arm64: pvm: Handle WFx traps and virtual timer wakeups
+  KVM: arm64: pvm: Trace software timer expiry and IRQ line updates
+
+Xiaodong Xie (6):
+  KVM: arm64: pvm: Emulate EL1 translation registers
+  KVM: arm64: pvm: Emulate SCTLR_EL1
+  KVM: arm64: pvm: Emulate CPACR_EL1
+  KVM: arm64: pvm: Emulate cache discovery and maintenance operations
+  KVM: arm64: pvm: Stub guest debug register accesses
+  KVM: arm64: pvm: Filter guest ID registers and userspace writes
+
+Yuyi Hu (1):
+  KVM: arm64: Share AArch64 exception entry calculations
+
+ Documentation/ABI/testing/sysfs-kernel-pvm    |   18 +
+ .../admin-guide/kernel-parameters.txt         |    9 +
+ Documentation/arch/arm64/memory.rst           |   15 +
+ Documentation/virt/kvm/api.rst                |   12 +
+ Documentation/virt/kvm/arm/index.rst          |    1 +
+ Documentation/virt/kvm/arm/pvm.rst            |   59 +
+ Documentation/virt/kvm/devices/vcpu.rst       |   10 +
+ MAINTAINERS                                   |    1 +
+ arch/arm64/include/asm/assembler.h            |    2 +-
+ arch/arm64/include/asm/esr.h                  |    9 +
+ arch/arm64/include/asm/insn.h                 |    4 +
+ arch/arm64/include/asm/kvm_asm.h              |   13 +-
+ arch/arm64/include/asm/kvm_emulate.h          |  138 +++
+ arch/arm64/include/asm/kvm_hcall.h            |    4 +-
+ arch/arm64/include/asm/kvm_host.h             |   77 +-
+ arch/arm64/include/asm/kvm_hyp.h              |    1 +
+ arch/arm64/include/asm/kvm_mmu.h              |    9 +-
+ arch/arm64/include/asm/kvm_pgtable.h          |   56 +-
+ arch/arm64/include/asm/kvm_pvm.h              |   40 +
+ arch/arm64/include/asm/memory.h               |   14 +-
+ arch/arm64/include/asm/sysreg.h               |    9 +
+ arch/arm64/include/asm/virt.h                 |   15 +
+ arch/arm64/kernel/asm-offsets.c               |    6 +
+ arch/arm64/kernel/proton-pack.c               |    7 +-
+ arch/arm64/kvm/Kconfig                        |   16 +
+ arch/arm64/kvm/Makefile                       |    3 +
+ arch/arm64/kvm/arch_timer.c                   |   89 +-
+ arch/arm64/kvm/arm.c                          |  234 +++-
+ arch/arm64/kvm/debug.c                        |    3 +
+ arch/arm64/kvm/emulate-nested.c               |   62 +-
+ arch/arm64/kvm/fpsimd.c                       |   17 +-
+ arch/arm64/kvm/guest.c                        |   22 +-
+ arch/arm64/kvm/handle_exit.c                  |  124 +-
+ arch/arm64/kvm/hyp/exception.c                |   79 +-
+ arch/arm64/kvm/hyp/include/hyp/adjust_pc.h    |   75 +-
+ arch/arm64/kvm/hyp/include/hyp/fault.h        |    6 +
+ arch/arm64/kvm/hyp/include/hyp/switch.h       |  404 ++++++-
+ arch/arm64/kvm/hyp/include/hyp/sysreg-sr.h    |   19 +-
+ arch/arm64/kvm/hyp/pgtable.c                  |  377 +++++-
+ arch/arm64/kvm/hyp/pvm-entry.S                |  182 +++
+ arch/arm64/kvm/hyp/pvm-switch.S               |  188 +++
+ arch/arm64/kvm/hyp/vhe/Makefile               |    2 +
+ arch/arm64/kvm/hyp/vhe/debug-sr.c             |    6 +
+ arch/arm64/kvm/hyp/vhe/switch.c               |  331 +++++-
+ arch/arm64/kvm/hyp/vhe/tlb.c                  |   43 +
+ arch/arm64/kvm/hypercalls.c                   |    4 +
+ arch/arm64/kvm/inject_fault.c                 |   15 +-
+ arch/arm64/kvm/mmu.c                          |  493 +++++++-
+ arch/arm64/kvm/ptdump.c                       |    2 +-
+ arch/arm64/kvm/pvm/at.c                       |  103 ++
+ arch/arm64/kvm/pvm/cache.c                    |  109 ++
+ arch/arm64/kvm/pvm/exception.c                |  174 +++
+ arch/arm64/kvm/pvm/mmu.c                      | 1010 +++++++++++++++++
+ arch/arm64/kvm/pvm/mmu.h                      |  152 +++
+ arch/arm64/kvm/pvm/pvm.c                      |  113 ++
+ arch/arm64/kvm/pvm/pvm.h                      |   19 +
+ arch/arm64/kvm/pvm/rmap.c                     |  707 ++++++++++++
+ arch/arm64/kvm/pvm/rmap.h                     |   69 ++
+ arch/arm64/kvm/pvm/rv_timer.c                 |  617 ++++++++++
+ arch/arm64/kvm/pvm/rv_timer.h                 |   79 ++
+ arch/arm64/kvm/pvm/tlbi.c                     |  384 +++++++
+ arch/arm64/kvm/pvm/tlbi.h                     |   38 +
+ arch/arm64/kvm/pvm/trace_rv.h                 |  100 ++
+ arch/arm64/kvm/pvm/vgic.c                     |  397 +++++++
+ arch/arm64/kvm/pvm/walk.c                     |  459 ++++++++
+ arch/arm64/kvm/reset.c                        |    5 +
+ arch/arm64/kvm/sys_regs.c                     |  886 +++++++++++++--
+ arch/arm64/kvm/sys_regs.h                     |    5 +
+ arch/arm64/kvm/vgic-sys-reg-v3.c              |    9 +
+ arch/arm64/kvm/vgic/vgic-init.c               |   32 +-
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c            |   39 +-
+ arch/arm64/kvm/vgic/vgic-v3.c                 |   46 +-
+ arch/arm64/kvm/vgic/vgic.c                    |   32 +-
+ arch/arm64/kvm/vgic/vgic.h                    |    5 +
+ arch/arm64/mm/context.c                       |   15 +-
+ arch/arm64/mm/mmu.c                           |    4 +-
+ include/kvm/arm_arch_timer.h                  |    2 +-
+ include/linux/kvm_host.h                      |   23 +
+ virt/kvm/kvm_main.c                           |   33 +-
+ 79 files changed, 8603 insertions(+), 388 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  vfio: Reject a zero-length DMA logging range
+[PATCH] vfio: Reject a zero-length DMA logging range
+Author: Weidong Wang via B4 Relay <devnull+weidongw.illinois.edu@kernel.org>
+
+
+vfio_ioctl_device_feature_logging_start() accepts a range with length
+0, since it is aligned and does not overflow. The node is then stored
+with last = iova - 1, which is an inverted interval, or [0, ULONG_MAX]
+for iova 0, and passed to the driver's log_start(). mlx5 and pds
+compute the range length as last - start + 1 and get 0.
+
+Return -EINVAL for such a range. This changes the uAPI: a zero-length
+range was accepted before, but it covers no pages to track.
+
+Found by a static analysis tool.
+
+Fixes: 80c4b92a2dc4 ("vfio: Introduce the DMA logging feature support")
+Signed-off-by: Weidong Wang <weidongw@illinois.edu>
+---
+The fix and the changelog were drafted with AI assistance (Claude Code,
+with a second review by OpenAI Codex), then reviewed by the submitter.
+
+Testing:
+- Compile-tested on x86_64 (allmodconfig, W=1):
+  drivers/vfio/vfio_main.o; no new warnings.
+- checkpatch.pl --strict: no errors or warnings.
+---
+ drivers/vfio/vfio_main.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  vfio: selftests: Add vfio_pci_find_ram_bar() helper
+[PATCH v5 1/4] vfio: selftests: Add vfio_pci_find_ram_bar() helper
+Author: Mina Almasry <almasrymina@google.com>
+
+Add vfio_pci_find_ram_bar() to libvfio to locate a BAR (or range within
+a BAR) of at least min_size bytes that is backed by RAM and can be
+safely read and written without device-specific side effects.
+
+Detection is backed by a table of known devices, starting with QEMU's
+pci-testdev (1b36:0005) BAR 2 when configured with membar=<size> and
+membar-backed=on. To verify that a matched BAR is actually backed by
+RAM (catching pci-testdev configured without membar-backed=on instead of
+failing later in callers), temporarily enable PCI_COMMAND_MEMORY if
+needed, write and read back complementary patterns via readl()/writel()
+while restoring the original value, and restore PCI_COMMAND_MEMORY
+afterward.
+
+Suggested-by: David Matlack <dmatlack@google.com>
+Cc: David Matlack <dmatlack@google.com>
+Cc: Matt Evans <matt@ozlabs.org>
+Cc: Vipin Sharma <vipinsh@google.com>
+Signed-off-by: Mina Almasry <almasrymina@google.com>
+---
+v4 -> v5:
+- Rename mem_bar -> ram_bar throughout and vfio_pci_mem_bar_verify() ->
+  vfio_pci_bar_is_ram(), per David Matlack.
+- Return 0 / -ENOENT instead of bool from vfio_pci_find_ram_bar(), per
+  David Matlack.
+- Use readl()/writel() instead of READ_ONCE()/WRITE_ONCE(), per David
+  Matlack.
+- Use vfio_pci_cmd_set()/vfio_pci_cmd_clear() instead of raw
+  vfio_pci_config_writew(), per Vipin Sharma.
+
+---
+ .../lib/include/libvfio/vfio_pci_device.h     |  10 ++
+ .../selftests/vfio/lib/vfio_pci_device.c      | 127 ++++++++++++++++++
+ 2 files changed, 137 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  vfio: selftests: Add BAR huge_fault write test after clear_refs
+[PATCH v5 0/4] vfio: selftests: Add BAR huge_fault write test after clear_refs
+Author: Mina Almasry <almasrymina@google.com>
+
+Follow-up selftest series for commit f920bde87fe6 ("vfio/pci: pass
+FAULT_FLAG_WRITE to vmf_insert_pfn_pmd/pud()"), which Alex Williamson
+applied to vfio/next for v7.5.
+
+Add reusable libvfio helpers for RAM-backed BAR discovery
+(vfio_pci_find_ram_bar()), transparent hugepage PMD size lookup
+(sysfs_hpage_pmd_size_get()), and procfs smaps / soft-dirty operations
+(procfs_smaps_info_get(), procfs_clear_soft_dirty()), along with a
+vfio_pci_device_test regression test exercising both read-then-write
+huge mapping upgrade and initial write faults after clearing soft-dirty
+refs.
+
+Changes in v5:
+- Rebase onto latest vfio/next (f920bde87fe6); drop Patch 1/3 which was
+  applied to vfio/next for v7.5.
+- Patch 1/4: Rename mem_bar -> ram_bar throughout and
+  vfio_pci_mem_bar_verify() -> vfio_pci_bar_is_ram(), return 0 / -ENOENT
+  instead of bool, and switch BAR accesses to readl()/writel() (per
+  David Matlack); use vfio_pci_cmd_set()/vfio_pci_cmd_clear() (per Vipin
+  Sharma).
+- Patch 2/4: Split hpage_pmd_size sysfs reading into lib/sysfs.c as
+  sysfs_hpage_pmd_size_get() backed by sysfs_path_get_u64() (per Vipin
+  Sharma and David Matlack).
+- Patch 3/4: Split /proc/self/smaps and /proc/self/clear_refs helpers
+  into lib/procfs.c and libvfio/procfs.h as procfs_smaps_info_get() and
+  procfs_clear_soft_dirty() (per David Matlack).
+- Patch 4/4: Update bar_write_fault_after_clear_refs to use the new
+  libvfio helpers and readl()/writel(), and remove internal kernel
+  symbol references from comments (per David Matlack).
+- Link to v4: https://lore.kernel.org/kvm/20261211190049.1029532-1-almasrymina@google.com/
+
+Changes in v4:
+- Validate in vfio_pci_find_mem_bar() that the matched BAR is backed by
+  memory via complementary pattern write/read-back while temporarily
+  enabling and restoring PCI_COMMAND_MEMORY, per Alex Williamson and
+  David Matlack.
+- Check /proc/self/smaps on the BAR VMA for "sd" in VmFlags (present
+  before clear_refs and cleared afterward) instead of checking
+  clear_refs write() for -EINVAL, read runtime hpage_pmd_size, check
+  THPeligible, and verify inverted/restored read-back on both sub-tests,
+  per Alex Williamson.
+- Link to v3: https://lore.kernel.org/kvm/20261102230445.3993629-1-almasrymina@google.com/
+
+Mina Almasry (4):
+  vfio: selftests: Add vfio_pci_find_ram_bar() helper
+  vfio: selftests: Add sysfs_hpage_pmd_size_get()
+  vfio: selftests: Add procfs helpers for smaps and soft-dirty
+  vfio: selftests: Test BAR write faults after clear_refs
+
+ .../selftests/vfio/lib/include/libvfio.h      |   1 +
+ .../vfio/lib/include/libvfio/procfs.h         |  15 +++
+ .../vfio/lib/include/libvfio/sysfs.h          |   3 +
+ .../lib/include/libvfio/vfio_pci_device.h     |  10 ++
+ tools/testing/selftests/vfio/lib/libvfio.mk   |   1 +
+ tools/testing/selftests/vfio/lib/procfs.c     |  91 +++++++++++++
+ tools/testing/selftests/vfio/lib/sysfs.c      |  44 ++++++
+ .../selftests/vfio/lib/vfio_pci_device.c      | 127 ++++++++++++++++++
+ .../selftests/vfio/vfio_pci_device_test.c     |  63 +++++++++
+ 9 files changed, 355 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  hisi_acc_vfio_pci: Only restore migration data that passed the match check
+[PATCH v2 1/2] hisi_acc_vfio_pci: Only restore migration data that passed the match check
+Author: James Widner <jameswidner2@gmail.com>
+
+hisi_acc_vf_resume_write() adds a write to the stream before it runs the
+device compatibility check, vf_qm_check_match(). A failed check only
+makes the write return -EFAULT: the rejected bytes stay in the stream,
+and hisi_acc_vf_load_state() programs them into the VF when the device
+leaves RESUMING. match_done is kept in the device and is cleared only
+when the device is opened, so after one successful check every later
+resuming session of the same open device skips the check, even after a
+device reset.
+
+Without the check, qp_num from the stream, any 32-bit value instead of
+the VF's own count of at most 1024, bounds the doorbell loop in
+vf_qm_fun_reset() when the device is started, in the caller's ioctl
+with the state mutex held.
+
+Keep the result of the check in the migration file and run the check
+before the write is added to the stream. Refuse to load the state
+unless the check has passed for that file, and take the file lock in
+hisi_acc_vf_load_state(). Clear the result when the file is disabled,
+together with the stream it belonged to.
+
+This finding was researched and validated with substantial assistance
+from LLM-based tools, including Codex Daybreak, DeepSeek 4.1 Heretic,
+Claude Mythos 5.2 and Claude Opus 5.5. I have reviewed the submission
+and take responsibility for it.
+
+Fixes: 190125adcad4 ("hisi_acc_vfio_pci: Move the dev compatibility tests for early check")
+Cc: stable@vger.kernel.org
+Signed-off-by: James Widner <jameswidner2@gmail.com>
+---
+Changes in v2:
+- Clear match_done in hisi_acc_vf_disable_fd() (Longfang Liu).
+
+Base: vfio next f920bde87fe6.
+
+Not tested: no HiSilicon hardware, no real VF, no arm64 runtime; the
+test mirrored the migration statements of open_device and close_device
+instead of calling them. What the device does with doorbells for queues
+the VF does not own, and how long the loop takes on real MMIO, are not
+known. Stable: applies with offsets to 7.3.y and 6.18.y; 6.12.y and
+6.6.y have the bug but need a backport, which is not written; 6.1.y
+does not have the bug.
+
+ .../vfio/pci/hisilicon/hisi_acc_vfio_pci.c    | 39 ++++++++++++-------
+ .../vfio/pci/hisilicon/hisi_acc_vfio_pci.h    |  3 +-
+ 2 files changed, 28 insertions(+), 14 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  hisi_acc_vfio_pci: Two fixes in the resume write path
+[PATCH v2 0/2] hisi_acc_vfio_pci: Two fixes in the resume write path
+Author: James Widner <jameswidner2@gmail.com>
+
+hisi_acc_vf_resume_write() in the HiSilicon accelerator VFIO driver has
+two separate problems.
+
+Patch 1 makes the compatibility check gate the restore. Today a rejected
+write stays in the stream and is loaded when the device leaves RESUMING,
+and after one successful check every later resuming session of the same
+open device skips the check.
+
+Patch 2 takes migf->lock before the write position is checked, as was
+done for the QAT driver. Today two writes to the same migration file at
+the same time can both pass the bounds check, and the second then
+writes past the end of vf_data. samples/vfio-mdev/mtty.c has the same
+order of check and lock and is not changed here.
+
+The two patches do not depend on each other and apply in either order.
+Both are based on vfio next f920bde87fe6.
+
+Changes in v2:
+
+  - Patch 1: clear match_done in hisi_acc_vf_disable_fd(), as Longfang
+    Liu asked in his review of v1.
+  - Patch 2: no change.
+
+Testing performed:
+
+  - kernels built from vfio next without the series and with both
+    patches, in x86_64 QEMU/KVM guests with KASAN and lockdep;
+  - the driver file of each tree in a test module with a mock VF;
+  - patch 1: a rejected stream is loaded without it, -EINVAL with it;
+  - patch 2: two writers forced to overlap; a KASAN out-of-bounds write
+    without it, -ENOMEM for the second write with it;
+  - the v2 code gives the same results as v1 in these tests. They do
+    not observe the line added in v2: the driver drops a disabled file
+    right after it is disabled;
+  - x86_64 and arm64 W=1 builds, strict checkpatch.
+
+Not run on HiSilicon hardware, a real VF or arm64. The test code and
+the logs are available on request.
+
+These findings were researched and validated with substantial
+assistance from LLM-based tools, including Codex Daybreak, DeepSeek 4.1
+Heretic, Claude Mythos 5.2 and Claude Opus 5.5. I have reviewed the
+series and take responsibility for it.
+
+v1: https://lore.kernel.org/all/20261221030820.2624632-1-jameswidner2@gmail.com/
+
+James Widner (2):
+  hisi_acc_vfio_pci: Only restore migration data that passed the match
+    check
+  hisi_acc_vfio_pci: Fix f_pos race in hisi_acc_vf_resume_write()
+
+ .../vfio/pci/hisilicon/hisi_acc_vfio_pci.c    | 54 ++++++++++++-------
+ .../vfio/pci/hisilicon/hisi_acc_vfio_pci.h    |  3 +-
+ 2 files changed, 38 insertions(+), 19 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: Don't treat guest reads as writes in the async
+[PATCH 1/3] KVM: Don't treat guest reads as writes in the async
+Author: Daejun Park via B4 Relay <devnull+daejun7.park.samsung.com@kernel.org>
+
+
+Pass the access type of the guest fault to the async #PF worker. Use
+FOLL_WRITE only if the guest is writing, as KVM's synchronous path does.
+s390 keeps passing true for now.
+
+With FOLL_WRITE, a guest read breaks CoW of a MAP_PRIVATE file mapping,
+e.g. of a VM snapshot, and dirties the page of a MAP_SHARED one.
+
+A guest write after such a read may now fault once more, as it already
+does after a synchronous read.
+
+Fixes: 612819c3c6e6 ("KVM: propagate fault r/w information to gup(), allow read-only memory")
+Reported-by: zyr_ms@outlook.com
+Link: https://bugzilla.kernel.org/show_bug.cgi?id=222414
+Signed-off-by: Daejun Park <daejun7.park@samsung.com>
+---
+ arch/s390/kvm/s390/s390.c | 3 ++-
+ arch/x86/kvm/mmu/mmu.c    | 3 ++-
+ include/linux/kvm_host.h  | 4 +++-
+ virt/kvm/async_pf.c       | 7 +++++--
+ 4 files changed, 12 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+Exist: [PATCH 1/3] KVM: Don't treat guest reads as writes in the async
+ Skip: [PATCH 0/3] KVM: Don't treat guest reads as writes in the async
+New:  KVM: SEV: Don't trip the kvm->lock assertion if VM creation fails
+[PATCH] KVM: SEV: Don't trip the kvm->lock assertion if VM creation fails
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+sev_guest() asserts that kvm->lock is held, with a waiver for VMs that are
+being torn down, i.e. whose users_count is zero.  That waiver doesn't
+cover a VM that is torn down because its creation failed.  If
+KVM_CREATE_VM fails after kvm_arch_init_vm(), kvm_create_vm() calls
+kvm_arch_destroy_vm() without kvm->lock and before it drops users_count,
+so sev_vm_destroy() triggers a false positive with CONFIG_PROVE_LOCKING=y:
+
+  WARNING: arch/x86/kvm/svm/sev.c:131 at sev_guest+0x108/0x140 [kvm_amd]
+  Call Trace:
+   sev_vm_destroy+0x96/0x950 [kvm_amd]
+   svm_vm_destroy+0x1f/0xc0 [kvm_amd]
+   kvm_arch_destroy_vm+0x188/0x230 [kvm]
+   kvm_dev_ioctl+0xf45/0x1a10 [kvm]
+   __x64_sys_ioctl+0x147/0x1e0
+
+A signal is enough to get there: kvm_init_mmu_notifier() fails with
+-EINTR if one is pending in mm_take_all_locks().  The VM doesn't have to
+be an SEV VM, and the host doesn't have to support SEV.
+
+Use ____sev_guest() in sev_vm_destroy().  Skipping the assertion is safe
+there, as nothing else can reach the VM: either its last reference is
+gone, or it was never exposed to userspace.
+
+Fixes: ba903f738249 ("KVM: SEV: Assert that kvm->lock is held when querying SEV+ support")
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+Reproduced on 7.3.9 and on kvm-x86/next by sending signals to a task that
+calls KVM_CREATE_VM, 3/3 each.  With the patch, KVM_CREATE_VM still fails
+with -EINTR and there is no splat, 3/3.
+
+This was tested in a QEMU TCG guest (-cpu max), not on AMD hardware, and
+destroying an actual SEV VM isn't tested.  The patch is against
+kvm-x86/next 692aec42b449.
+
+ arch/x86/kvm/svm/sev.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  LoongArch: KVM: Reject ONE_REG access to GSTAT and GINTC
+[PATCH] LoongArch: KVM: Reject ONE_REG access to GSTAT and GINTC
+Author: Tao Cui <cui.tao@linux.dev>
+
+
+KVM reuses the guest CSR slots for GSTAT and GINTC to save and
+restore Root.GSTAT and Root.GINTC during vCPU context switches.
+
+Neither CSR is registered in kvm_init_gcsr_flag(), so their flags
+default to zero.  Since _kvm_getcsr() and _kvm_setcsr() only reject
+CSRs marked with INVALID_GCSR, userspace can read and overwrite
+both slots through KVM_GET_ONE_REG and KVM_SET_ONE_REG.
+
+On the next vCPU load, KVM writes the userspace-supplied values to
+the corresponding Root CSRs.
+
+For GSTAT, this can leave the hardware GID inconsistent with the
+VPID assigned by KVM, since __kvm_check_vpid() only updates the
+GID when assigning a new VPID.  For GINTC, direct writes bypass
+the masking applied when setting ESTAT, which only updates the
+virtual interrupt pending bits in GINTC.
+
+Mark both slots with INVALID_GCSR to reject direct userspace
+access.  KVM's internal accesses to these slots do not consult the
+flag table, and guest CSR emulation only checks SW_GCSR.
+
+Fixes: 1f4c39b9892e ("LoongArch: KVM: Implement vcpu load and vcpu put operations")
+Fixes: aac656857e9f ("LoongArch: KVM: Move host CSR_GSTAT save and restore in context switch")
+Cc: stable@vger.kernel.org
+Signed-off-by: Tao Cui <cuitao@kylinos.cn>
+---
+
+Tested on a Loongson 3A6000 running next-20261221.
+
+Verified that KVM_GET_ONE_REG and KVM_SET_ONE_REG succeed for
+GSTAT and GINTC before the fix and fail with EINVAL afterwards.
+Access to GCFG and CRMD is unchanged.  A KVM guest also booted
+with identical serial output before and after the fix.
+
+ arch/loongarch/kvm/main.c | 23 ++++++++++++++++++-----
+ 1 file changed, 18 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86: Re-evaluate pending NMIs when entering SMM
+[PATCH v2 1/2] KVM: x86: Re-evaluate pending NMIs when entering SMM
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+KVM allows two NMIs to be pending while NMIs aren't blocked.  With vNMI,
+one of them sits in V_NMI_PENDING and the other in
+vcpu->arch.nmi_pending.  If an SMI is pending at the same time it gets
+injected first, and enter_smm() blocks NMIs while both are still
+pending.  On the next pass KVM can't move the software NMI into
+V_NMI_PENDING, so it requests an NMI window with NMIs blocked and hits
+the WARN in svm_enable_nmi_window().  After RSM the guest takes both
+NMIs, even though only one can stay pending while NMIs are blocked.
+
+A guest can get there with an SMI IPI and two NMI IPIs to a halted vCPU,
+and userspace with KVM_NMI and KVM_SMI.
+
+process_nmi() already limits pending NMIs to what the blocking state
+allows, including a pending vNMI.  Call it right after SMM entry.  Don't
+raise KVM_REQ_NMI instead: the request would stay pending if KVM_RUN
+returned to userspace before the next VM-Enter, and a stale KVM_REQ_NMI
+keeps vcpu_block() from blocking.
+
+Fixes: fa4c027a7956 ("KVM: x86: Add support for SVM's Virtual NMI")
+Cc: stable@vger.kernel.org
+Signed-off-by: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+---
+ arch/x86/kvm/x86.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86: Guest-triggerable WARN in svm_enable_nmi_window() via SMI + two NMIs
+[PATCH v2 0/2] KVM: x86: Guest-triggerable WARN in svm_enable_nmi_window() via SMI + two NMIs
+Author: Amirmohammad Eftekhar <amirmohammad.eftekhar@cispa.de>
+
+XXX RETEST v2 BEFORE SENDING (selftest and the three variants on the AMD box, selftest on Intel); then delete this line XXX
+
+Hi,
+
+A guest can hit the vNMI WARN in svm_enable_nmi_window(), the one that
+b4bd55646747 ("KVM: SVM: WARN on vNMI + NMI window iff NMIs are outright
+masked") kept for the case where NMIs are fully masked.  Any host
+with vNMI is affected (Zen 4 and newer, kvm_amd.vnmi=1 is the default).
+
+It needs an SMI and two NMIs pending at the same time.  process_nmi()
+puts one NMI into V_NMI_PENDING and keeps the other in
+vcpu->arch.nmi_pending, since NMIs aren't blocked yet.  The SMI wins, and
+enter_smm() blocks NMIs (V_NMI_BLOCKING) while V_NMI_PENDING is still
+set.  On the next iteration KVM can't hand the second NMI to hardware,
+so it asks for an NMI window with NMIs blocked, and the WARN fires.
+process_nmi() would drop the extra NMI in that state, but nothing raises
+KVM_REQ_NMI on SMM entry, so it doesn't get to run.  After RSM the guest
+takes both NMIs.
+
+On a Ryzen 5 PRO 8500GE with v7.3.9 and default kvm/kvm_amd parameters I
+can trigger it every time in three ways.  The first works from a guest
+kernel with no nesting at all: vCPU1 does cli; hlt, and vCPU0 sends it
+two NMI IPIs and an SMI IPI.  The in-kernel LAPIC delivers SMI IPIs, so
+the guest only needs SMM and two vCPUs.  The second uses a single vCPU
+with SVM: clgi, a self SMI IPI, two self NMI IPIs, then stgi or vmrun.
+The third comes from userspace: KVM_NMI twice, KVM_SMI, then KVM_RUN.
+Every time, the state at SMM entry was nmi_pending=1 with
+V_NMI_PENDING=1.  QEMU turns SMM on by default when KVM supports it and
+q35 uses the in-kernel irqchip, but I haven't actually tried it under
+QEMU.
+
+Without vNMI it's the same sequence, just without the WARN.  On Intel the
+guest also takes two NMIs after RSM, although only one should stay
+pending while SMM blocks NMIs.
+
+Patch 1 calls process_nmi() right after enter_smm(), so pending NMIs are
+trimmed to what the new blocking state allows.  Patch 2 is a selftest
+built on the userspace sequence.  It fails without patch 1 (the guest
+takes two NMIs) and passes with it, on the AMD box and on an i7-1355U,
+and on the AMD box it also hits the WARN without the fix.  With patch 1,
+none of the variants above WARN anymore.  The series is against
+kvm-x86/next 692aec42b449 and applies to mainline too.
+
+v2:
+ - Call process_nmi() right after enter_smm() instead of raising
+   KVM_REQ_NMI in enter_smm(): the request could outlive SMM entry if
+   KVM_RUN returns to userspace first, and a stale KVM_REQ_NMI keeps
+   vcpu_block() from blocking (review of v1).
+
+v1: https://lore.kernel.org/all/20261222110633.2410650-1-amirmohammad.eftekhar@cispa.de/
+
+Thanks,
+Amirmohammad
+
+
+Amirmohammad Eftekhar (2):
+  KVM: x86: Re-evaluate pending NMIs when entering SMM
+  KVM: selftests: Add a test for NMIs pending across SMM entry
+
+ arch/x86/kvm/x86.c                            |  9 +++
+ tools/testing/selftests/kvm/Makefile.kvm      |  1 +
+ .../selftests/kvm/x86/smm_nmi_pending_test.c  | 72 +++++++++++++++++++
+ 3 files changed, 82 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  LoongArch: KVM: Remove lock parameter from kvm_flush_range()
+[PATCH] LoongArch: KVM: Remove lock parameter from kvm_flush_range()
+Author: Bibo Mao <maobibo@loongson.cn>
+
+kvm_flush_range() currently takes a parameter indicating whether it
+should acquire mmu_lock. This was needed because some callers already
+hold mmu_lock. However, with the kvm_arch_flush_shadow_all() API,
+the shadow-flush path is invoked when the VM is destroyed, so any
+savings from skipping mmu_lock are negligible.
+
+Drop the lock parameter and always take mmu_lock inside
+kvm_flush_range() for simplicity.
+
+Signed-off-by: Bibo Mao <maobibo@loongson.cn>
+---
+ arch/loongarch/kvm/mmu.c | 13 +++++--------
+ 1 file changed, 5 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+Exist: [PATCH v2 1/2] KVM: x86: Re-evaluate pending NMIs when entering SMM
+ Skip: [PATCH 1/2] KVM: x86: Re-evaluate pending NMIs when entering SMM
+Exist: [PATCH v2 0/2] KVM: x86: Guest-triggerable WARN in svm_enable_nmi_window() via SMI + two NMIs
+ Skip: [PATCH 0/2] KVM: x86: Guest-triggerable WARN in svm_enable_nmi_window() via SMI + two NMIs
+New:  gvm: add shared memory and vCPU partitioning support
+[RFC PATCH 1/4] gvm: add shared memory and vCPU partitioning support
+Author: Muliang Shou <muliang.shou@sjtu.edu.cn>
+
+Add the GVM build option and introduce -local-cpu to specify the
+vCPUs assigned to the local QEMU instance while retaining the
+guest CPU topology configured through -smp.
+
+Add -shm-path to specify a shared backing file for guest RAM.
+
+Add a MAINTAINERS entry for GiantVM.
+
+Signed-off-by: Muliang Shou <muliang.shou@sjtu.edu.cn>
+---
+ MAINTAINERS                   |   7 ++
+ backends/hostmem-ram.c        |  19 ++++++
+ include/hw/core/boards.h      |  11 ++++
+ include/system/gvm.h          |  19 ++++++
+ meson.build                   |  16 +++++
+ meson_options.txt             |   3 +
+ qemu-options.hx               |  23 +++++++
+ scripts/meson-buildoptions.sh |   3 +
+ system/gvm.c                  | 116 ++++++++++++++++++++++++++++++++++
+ system/vl.c                   |  27 ++++++++
+ 10 files changed, 244 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  GiantVM based on shared memory
+[RFC PATCH 0/4] GiantVM based on shared memory
+Author: Muliang Shou <muliang.shou@sjtu.edu.cn>
+
+
+GiantVM is a many-to-one virtualization framework built atop QEMU/KVM.
+
+Many-to-one virtualization aims to aggregate commodity servers into one
+logical machine while preserving the standard VM abstraction based on
+Distributed Shared Memory (DSM) as pioneered by Prof. Kai Li back in 1986.
+
+As modern AI, big-data, and scientific workloads crave VMs whose CPU and
+memory demands exceed the capacity of a single physical server, the old
+dilemma strikes back. Scaling-up is increasingly costly due to diminishing
+returns, especially the memory wall, while scale-out clusters often require
+application refactoring and introduce message-passing overhead.
+
+GiantVM is our attempt to answer the following question: if a leopard can't
+change its spot, can we strike a balance between scaling-out and scaling-up
+to draw on the best of both worlds?
+
+We feel confident to propose our solution that aggregates multiple
+physical hosts into a single virtual machine while keeping the guest OS
+and applications unmodified.
+
+1. Key benefits
+===================
+
+The architecture provides several key benefits for memory-intensive
+services and HPC applications:
+-- Simplified programming model. GiantVM provides a shared-memory
+abstraction, so
+developers can access shared data almost like local memory.
+-- Higher resource utilization and scalable memory capacity.
+-- Transparent data sharing and migration.
+-- Integration with RDMA, CXL, UnifiedBus, and other modern high-speed
+interconnects for more performance optimization (Under active development;
+see Roadmap section).
+
+2. Architecture
+===============
++---------------------------------------------------------------------+
+|                       Guest OS (four-vCPU example)                  |
++--------------+---------------------------------------+--------------+
+               |                                       |
++--------------+--------------+         +--------------+--------------+
+|          QEMU (BSP)         |         |          QEMU (AP)          |
+| +-------------------------+ |         | +-------------------------+ |
+| |    Local vCPUs: 0-1     | |         | |    Placeholders: 0-1    | |
+| |    Placeholders: 2-3    | |         | |    Local vCPUs: 2-3     | |
+| +-------------------------+ |         | +-------------------------+ |
+| |       GVM router        | |         | |       GVM router        | |
+| +-------------------------+ |         | +-------------------------+ |
++--------------+--------------+         +--------------+--------------+
+               |                                       |
++--------------+--------------+         +--------------+--------------+
+|           Host OS           |         |           Host OS           |
++-----------------------------+         +-----------------------------+
+|           hardware          |         |           hardware          |
++-----------------------------+         +-----------------------------+
+
+This series provides the foundational support for the coordination across
+QEMU instances needed for the GiantVM shared-memory setup.
+
+It divides the guest's vCPUs between the instances while retaining the
+complete CPU topology in each. Both instances map the same guest RAM,
+enabling the vCPUs to access the shared memory.
+
+The series also introduces a router to forward I/O requests and interrupts
+between the two instances, which allows existing QEMU device models serve 
+vCPUs on either side.
+
+3. Implementation
+=================
+This series makes the following changes:
+
+  - Adds -local-cpu to select the vCPUs to run locally and retains
+    placeholders for remote vCPUs in the guest CPU topology.
+  - Adds -shm-path to specify a shared backing file for guest RAM.
+  - Introduces the GVM router to forward I/O requests and interrupts across
+    nodes.
+
+Forwarding interprocessor interrupts (IPIs) requires cooperation from KVM.
+With kernel-irqchip=split, the I/O APIC is emulated by QEMU while the local
+APIC (LAPIC) is left for KVM. A companion KVM extension reports selected
+LAPIC writes to QEMU so the router can forward IPIs without moving LAPIC
+emulation into userspace. This avoids reintroducing a mode removed in 
+QEMU 8.0 for x86 KVM as well as the potential overhead.
+
+4. Patch Layout
+===============
+  01: Build option, shared guest RAM, and vCPU partition configuration
+  02: Local vCPU execution and synchronization of remote vCPU placeholders
+  03: KVM interrupt forwarding ABI definitions in linux-headers
+  04: GVM router for device I/O and interrupt forwarding with
+      kernel-irqchip=split
+
+GiantVM support is disabled by default. To build QEMU with GiantVM support,
+pass --enable-gvm to configure.
+
+5. Performance Data
+===================
+CoreMark was run on VMs configured with different vCPU counts to compare
+the GiantVM shared-memory setup with a regular VM baseline.  Each VM was
+configured with 64 GiB of memory, and the tested vCPU counts were 4, 8,
+16, 32, 64, 72, and 128.  The reported values are CoreMark scores, where
+higher is better.
+
+  Cores  GVM score  GVM speedup  VM score  VM speedup  GVM/VM
+  4      98783      1.00x        101032    1.00x       97.77%
+  8      205642     2.08x        210817    2.09x       97.55%
+  16     390974     3.96x        400500    3.96x       97.62%
+  32     744099     7.53x        800328    7.92x       92.97%
+  64     1477804    14.96x       1629535   16.13x      90.69%
+  72     1511546    15.30x       1810068   17.92x      83.51%
+  128    2531447    25.63x       2556548   25.30x      99.02%
+
+Across these CoreMark runs, the GiantVM shared-memory configuration
+achieved 83.51% to 99.02% of the regular VM score. Relative to its
+4-core result, GiantVM scaled to 25.63x at 128 cores, while the regular
+VM scaled to 25.30x.
+
+6. Scope
+========
+Thanks for your interest in our humble project!
+
+We wish to publish a functional core architecture and gather initial
+feedback on the high-level design and overall approach in this Request
+for Comments(RFC) submission. Specific implementation and optimization
+details are curated in our GitHub repo on a rolling basis.
+
+The patch represents a foundational framework for GiantVM support. It
+provides a basic infrastructure and rudimentary resource sharing
+mechanisms. We welcome the community to leverage this initial groundwork
+and build solutions on their own. Advanced features such as DSM memory
+management and software coherence framework is planned for future work.
+
+Community testing and feedback on various hardware setup,
+configurations, and workloads would be greatly appreciated!
+
+Our RFC on the kernel email list can be found here (w/ KVM modifications):
+https://lore.kernel.org/all/20260605100031.834938-1-muliang.shou@sjtu.edu.cn/T/>
+
+We also curate a try-out patch with ready-made images. See README at:
+https://github.com/GiantVM/GVM-kernel
+
+7. Roadmap
+==============
+Future GiantVM work includes the following items:
+
+  - GiantVM over TCP.  This implementation is not
+    included in this submission, but is available in the GiantVM QEMU and
+    kernel repositories.
+
+Link: https://github.com/GiantVM/GVM-qemu
+Link: https://github.com/GiantVM/GVM-kernel
+
+  - RDMA support, completed and coming soon.
+  - CXL support, completed and coming soon.
+  - Huawei UnifiedBus support, completed and under testing.
+  - ARM architecture support, completed and coming soon.
+  - RISC-V support, completed and submitted a PR to RVCK recently.
+
+Link: https://github.com/RVCK-Project/rvck/pull/571
+
+8. Project References
+=====================
+[General Info]
+  Organization: Trusted Cloud Group, Institute of Scalable Computing,
+                Shanghai Jiao Tong University
+  Website:
+Link: https://giantvm.github.io/
+  Repository:
+Link: https://github.com/GiantVM
+
+[Publications]
+  - Xingguo Jia, Jin Zhang, Boshi Yu, Xingyue Qian, Zhengwei Qi,
+    Haibing Guan:
+    "GiantVM: A Novel Distributed Hypervisor for Resource Aggregation with
+    DSM-aware Optimizations." ACM Trans. Archit. Code Optim. 19(2):
+    20:1-20:27 (2022).
+  - Jin Zhang, Zhuocheng Ding, Yubin Chen, Xingguo Jia, Boshi Yu,
+    Zhengwei Qi, Haibing Guan: "GiantVM: a type-II hypervisor implementing
+    many-to-one virtualization." VEE 2020: 30-44.
+
+[KVM Forum Presentations]
+  - KVM Forum 2025: "GiantVM: A Many-to-one Virtualization System Built
+    Atop the QEMU/KVM Hypervisor"
+Link: https://pretalx.com/kvm-forum-2025/talk/MDGYZG/
+  - KVM Forum 2018: "Distributed QEMU" by Yubin Chen & Zhuocheng Ding
+    (Video)
+Link: https://www.youtube.com/watch?v=GprmhYU1M8Q
+
+[Citations]
+  - Kai Li: "Shared virtual memory on loosely coupled multiprocessors."
+  PhD Dissertation, Yale University, 1986.
+
+9. Acknowledgments
+===================
+This work builds on a multi-year research and engineering effort.  We thank
+the following contributors for their work across different phases of the
+project:
+
+[Initial Project Development - Linux 4.19 era]
+  Ding Zhuocheng <tcbbd@sjtu.edu.cn>
+  Chen Yubin <binsschen@sjtu.edu.cn>
+  Zhang Jin <jzhang3002@sjtu.edu.cn>
+  Wang Yun <yunwang94@sjtu.edu.cn>
+  Ma Jiacheng <jiacheng.ma@amd.com>
+  Yu Boshi <201608ybs@sjtu.edu.cn>
+  Jia Xingguo <jiaxg1998@sjtu.edu.cn>
+  Chen Weiye <vorringer@sjtu.edu.cn>
+  Wu Chenggang <wuchenggang@sjtu.edu.cn>
+  Xiang Yuxin <xiangyuxin@sjtu.edu.cn>
+
+[Modernization, Upstream Development, and Active Maintenance]
+  Xiong Tianlei <qmyyxtl@sjtu.edu.cn>
+  Xu Kailiang <xukl2019@sjtu.edu.cn>
+  Xue Songtao <xxxlhhxz@sjtu.edu.cn>
+  Shou Muliang <muliang.shou@sjtu.edu.cn>
+  Han Fengze <adoniswhite926@gmail.com>
+  Ren Luobin <renluobin0257@gmail.com>
+  Liu Lingling <liulingling@sjtu.edu.com>
+
+Muliang Shou (4):
+  gvm: add shared memory and vCPU partitioning support
+  kvm: support partitioned vCPU execution for GVM
+  linux-headers: add GVM interrupt forwarding ABI
+  gvm: add cross-node I/O and interrupt forwarding
+
+ MAINTAINERS                   |   9 +
+ accel/kvm/kvm-accel-ops.c     |  11 +
+ accel/kvm/kvm-all.c           |  61 +++
+ backends/hostmem-ram.c        |  19 +
+ gvm-router.c                  | 993 ++++++++++++++++++++++++++++++++++
+ gvm-router.h                  |  38 ++
+ hw/i386/kvm/clock.c           |  26 +
+ hw/i386/vapic.c               |  17 +
+ hw/intc/ioapic.c              |  12 +
+ include/hw/core/boards.h      |  11 +
+ include/system/gvm.h          |  43 ++
+ linux-headers/linux/kvm.h     |  48 ++
+ meson.build                   |  17 +
+ meson_options.txt             |   3 +
+ qemu-options.hx               |  23 +
+ scripts/meson-buildoptions.sh |   3 +
+ system/cpus.c                 |  30 +
+ system/gvm.c                  | 194 +++++++
+ system/runstate.c             |  38 ++
+ system/vl.c                   |  32 ++
+ target/i386/kvm/kvm.c         |  26 +
+ 21 files changed, 1654 insertions(+)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From 8b91f8cef7 to fd8bd9f505
+KVM mailing list update from 8b91f8cef7 to fd8bd9f505
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     87 huawei.com
+
+Top 15 contributors (Based on Email Body)
+
+     73  Kunkun Jiang <jiangkunkun@huawei.com>
+      6  Xiaodong Xie <xiexiaodong16@huawei.com>
+      4  Qinxiong Yang <yangqinxiong@huawei.com>
+      3  Tong Lu <lutong14@huawei.com>
+      1  Yuyi Hu <huyuyi1@huawei.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: arm64: pvm: Add a static key for PVM mode
+[RFC PATCH 01/86] KVM: arm64: pvm: Add a static key for PVM mode
+Author: Kunkun Jiang <jiangkunkun@huawei.com>
+
+Pagetable-based Virtual Machine (PVM) lets an arm64 host run an
+AArch64 guest without a usable EL2. The host kernel runs at EL1.
+Both the guest kernel and its userspace execute at physical EL0.
+
+An nVHE host kernel also runs at EL1. It can issue a hypercall to EL2,
+whereas a PVM host must call the host implementation directly. Add an
+initially disabled static key and an is_pvm_mode() helper so KVM can
+select the call path. The helper returns false in nVHE hypervisor code.
+
+Signed-off-by: Kunkun Jiang <jiangkunkun@huawei.com>
+---
+ arch/arm64/include/asm/virt.h |  9 +++++++++
+ arch/arm64/kvm/Makefile       |  2 ++
+ arch/arm64/kvm/pvm/pvm.c      | 11 +++++++++++
+ 3 files changed, 22 insertions(+)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Run guests at EL0 when EL2 is unavailable (PVM)
+[RFC PATCH 00/86] KVM: arm64: Run guests at EL0 when EL2 is unavailable (PVM)
+Author: Kunkun Jiang <jiangkunkun@huawei.com>
+
+Hi all,
+
+Running KVM-based sandboxes inside an arm64 cloud VM (L1) normally
+requires access to virtual EL2. The underlying CPU may lack support
+for nested virtualization, or the cloud provider may not expose
+virtual EL2 to L1.
+
+This RFC introduces PVM (Pagetable-based Virtual Machine), a new
+KVM/arm64 mode that allows a VMM in L1 to run an AArch64 guest
+(L2) through /dev/kvm without virtual EL2 or changes to the
+underlying hypervisor (L0). The name PVM is borrowed from the
+x86 proposal [1].
+
+In PVM mode, the L1 kernel runs at EL1, while both the L2 kernel and
+L2 userspace execute at physical EL0. KVM tracks the virtual exception
+level of each vCPU in software and uses stage-1 shadow page tables to
+translate L2 virtual addresses directly to L1 physical addresses.
+
+          +--------------+   +-----------------+-----------------+
+  HW EL0  | L1 userspace |   |  L2 userspace   |    L2 kernel    |
+          |     VMM      |   |  (virtual EL0)  |  (virtual EL1)  |
+          +--------------+   +-----------------+-----------------+
+                |  ^               |   ^             |   ^
+        KVM_RUN |  | return  traps |   | ERET  traps |   | ERET
+                v  |               v   |             v   |
+          +------------------------------------------------------+
+  HW EL1  |         L1 Linux with KVM/arm64 in PVM mode          |
+          |  EL1 vectors  |  vCPU state  |  stage-1 shadow MMU   |
+          +------------------------------------------------------+
+
+          +------------------------------------------------------+
+  HW EL2  |        L0 hypervisor (no virtual EL2 for L1)         |
+          +------------------------------------------------------+
+
+The VMM uses the existing KVM ioctls to create the VM, register
+memory and run vCPUs. PVM reuses the KVM vCPU run loop, memory slots
+and VGIC interrupt handling. On KVM_RUN, KVM enters L2 with ERET and
+handles traps from L2, including accesses to EL1 system registers.
+
+The L2 kernel requires no PVM-specific changes. For example, an SVC
+from L2 userspace traps to L1. KVM saves the return address and
+PSTATE in the guest's ELR_EL1 and SPSR_EL1, then resumes the L2
+kernel at its synchronous exception vector. The L2 kernel's ERET
+traps to L1, where KVM emulates the return to L2 userspace.
+
+This RFC is based on v7.4-rc4, which we used for development and
+testing. Patches 1-67 are sufficient to boot Linux in L2. For
+testing, please apply all 86 patches to L1. The full series
+includes fast paths for common traps and shadow MMU optimizations.
+
+The series can also be fetched from
+
+  https://github.com/kunkun-jiang/linux-arm64-pvm.git pvm-rfc-v1
+
+Shadow page tables and isolation
+================================
+
+Without virtual EL2, L1 cannot use stage-2 translation for L2.
+On a shadow fault with the L2 MMU enabled, KVM walks the L2 page
+tables in software to obtain the intermediate physical address
+(IPA). For guest RAM, KVM resolves the IPA through a memory slot
+and installs a 4 KiB shadow mapping to the backing page in L1.
+
+The L1 exception vectors must remain accessible while the shadow
+tables are active. The shadow TTBR1 root therefore maps both
+kernels. With 4 KiB pages and 48-bit virtual addresses in L1, the
+last entry covers the upper 512 GiB. Reserving this entry for L2
+allows a 39-bit L2 kernel to retain its usual virtual address layout.
+CONFIG_KVM_PVM=y reserves this range at build time, even if PVM is
+disabled at boot.
+
+PVM sets APTable[0] and UXNTable in the table descriptors copied
+from L1. These bits prevent data accesses and instruction fetches
+at physical EL0 through the L1 mappings while preserving EL1 access.
+
+PVM sets TCR_EL1.E0PD1 while running L2 userspace to prevent access
+to the L2 kernel address space. It clears E0PD1 on entry to the L2
+kernel, which also executes at physical EL0.
+
+Shadow mappings combine the permissions required by virtual EL0
+and EL1. PVM therefore cannot enforce the usual hardware privilege
+boundary between the L2 kernel and its userspace.
+
+PVM aims to protect L1 and other L2 VMs from a compromised sandbox.
+Within a sandbox, the L2 kernel and its userspace form a single
+trust domain. Mutually untrusted workloads require separate VMs.
+
+Host and guest configuration
+============================
+
+PVM requires an L1 host without virtual EL2. If EL2 is available,
+KVM selects its usual hardware backend. L1 requires 16-bit ASIDs,
+FEAT_E0PD and hierarchical permissions for TTBR1 (TCR_EL1.HPD1 = 0).
+PVM cannot run if L0 exposes FEAT_S1PIE or FEAT_S1POE to L1, even
+if the L1 kernel leaves these features disabled.
+
+Build the patched L1 kernel with the following options enabled.
+
+    CONFIG_ARM64_4K_PAGES=y
+    CONFIG_ARM64_VA_BITS_48=y
+    CONFIG_ARM64_E0PD=y
+    CONFIG_VIRTUALIZATION=y
+    CONFIG_KVM=y
+    CONFIG_KVM_PVM=y
+
+Boot L1 with kvm-arm.mode=pvm on the kernel command line. Check
+dmesg for "PVM mode initialized successfully" and verify that the
+VMM can open /dev/kvm.
+
+For L2, build a little-endian arm64 Linux Image with
+CONFIG_ARM64_4K_PAGES=y and CONFIG_ARM64_VA_BITS_39=y.
+
+Both kernels must use the same CONFIG_ARM64_MTE setting, as this
+option affects how Linux programs TCR_EL1.TBI1. If L1 sets TBI1,
+L2 must also set it when enabling its MMU. PVM does not expose MTE
+to L2 in either configuration.
+
+The following example boots L2 from L1 using QEMU and an arm64
+initramfs (rootfs.cpio) containing /init. QEMU directs the guest
+console to the current terminal.
+
+    qemu-system-aarch64 -machine virt,gic-version=3 -accel kvm \
+        -cpu host -smp 1 -m 1G -nographic -monitor none -nic none \
+        -kernel Image -initrd rootfs.cpio \
+        -append 'console=ttyAMA0 rdinit=/init'
+
+Current limitations
+===================
+
+This initial implementation targets AArch64 Linux guests. Support
+for several KVM features has been deferred to limit the scope of
+the series.
+
+  - The L2 kernel must run in virtual EL1h and L2 userspace in
+    EL0t. PVM keeps SCTLR_EL1.A clear and does not expose PMUv3,
+    SVE, pointer authentication, BTI, hardware debugging or
+    virtual EL2 to L2.
+
+  - PVM reports ID_AA64MMFR2_EL1.IDS as zero and injects UNDEF
+    when L2 userspace reads a privileged ID register. This limits
+    the guest CPU model, as Armv8.4-A and later require FEAT_IDST.
+
+  - The VMM must create an in-kernel GICv3 before the first
+    KVM_RUN. PVM emulates the CPU interface in software and
+    supports only Group 1 interrupts with EOImode = 0.
+
+  - PVM implements one timer per vCPU. The physical and virtual
+    timer registers in L2 refer to the same timer, which signals
+    interrupts only through the virtual timer PPI. KVM exposes
+    only the virtual timer registers to the VMM in PVM mode.
+    The VMM must use these registers to save and restore timer
+    state.
+
+  - With a 48-bit IPA space, the upper 512 GiB must remain outside
+    all memory slots. PVM does not support guest_memfd.
+
+  - PVM supports bitmap-based dirty logging only. Dirty rings and
+    manual dirty log protection are unavailable. The VMM must pause
+    all vCPUs and other guest memory writers before reading the
+    bitmap and keep them paused until it has saved guest memory.
+
+Documentation/virt/kvm/arm/pvm.rst describes the requirements in
+more detail, including the MMIO accesses that may require userspace
+emulation.
+
+Patch organization
+==================
+
+  01-67  Functional implementation
+
+    01-16  Switch host and guest state on L2 entry and exit
+    17-21  Reflect exceptions and emulate HVC and ERET
+    22-32  Emulate system registers and filter guest features
+    33-37  Emulate the GICv3 CPU interface and deliver interrupts
+    38-43  Emulate timers and counters
+    44-50  Set up shadow page tables and manage shadow contexts
+    51-53  Walk guest page tables, handle faults and switch shadow roots
+    54-57  Handle host mapping changes, dirty logging and cache sync
+    58-62  Handle instruction fetches, TLBI, AT, DC IVAC and MMIO
+    63-67  Restrict guest features and enable PVM on eligible hosts
+
+  68     Proposed sysfs interface
+
+    /sys/module/kvm/pvm/mmus_per_vcpu controls the size of the
+    VM-wide pool of user shadow contexts. The default is eight
+    contexts per vCPU. KVM reads the setting at VM creation, so
+    subsequent changes affect only new VMs.
+
+  69-86  Optimizations
+
+    69-73  Add fast paths for common traps in the vCPU run loop
+    74-76  Allocate private ASIDs and reduce TLB flushes on switches
+    77-79  Index shadow mappings to limit host-side invalidations
+    80-85  Limit shadow invalidation when emulating guest TLBIs
+    86     Limit TLB maintenance after shadow mapping updates
+
+The series also affects the arm64 memory layout and CPU setup.
+Patch 49 reserves the L2 kernel VA range. Patch 50 retains the
+host page tables shared with PVM across memory hot-remove. Patch 67
+changes the selection of Spectre-v2 mitigation vectors.
+
+Patch 74 changes the arm64 ASID allocator. On hosts with 16-bit
+ASIDs and no usable EL2, requesting PVM at boot reserves the upper
+half of the ASID space even if PVM initialization later fails.
+
+Patch 55 adds a hook to the KVM core so that PVM can write-protect
+shadow mappings once per dirty-log batch. Patches 63 and 64 allow
+architectures to opt out of dirty rings, manual dirty log protection
+and guest_memfd, which the PVM shadow MMU does not support.
+
+On a Kunpeng HIP09, we booted Linux v7.4-rc4 in L2 and tested shadow
+page table updates, concurrent memory slot changes and TLB
+invalidation across multiple vCPUs.
+
+CPU performance
+===============
+
+We used UnixBench 6.0.1 to compare two configurations on the same
+system.
+
+L0 ran KVM in VHE mode in both configurations. For the baseline,
+L0 ran the benchmark VM directly. For PVM, L0 ran an L1 VM without
+virtual EL2, and KVM in L1 ran the benchmark VM at L2.
+
+  Setup  VM                vCPUs     RAM
+  KVM    L1 benchmark VM       4   8 GiB
+  PVM    L1 PVM host          16  32 GiB
+         L2 benchmark VM       4   8 GiB
+
+L0 and the L1 PVM host ran the same kernel image, built with
+CONFIG_KVM_PVM=y.
+L0 backed the PVM host's 32 GiB of memory with 2 MiB huge pages.
+L2 used 8 GiB of that memory.
+
+Both benchmark VMs used the same Linux v7.4-rc4 kernel and initramfs
+and ran with 4 KiB pages. CONFIG_ARM64_MTE was disabled in both the
+L1 and L2 kernels.
+
+Each VM had one NUMA node, one socket and one thread per core.
+We pinned the 16 vCPUs of the L1 PVM host to 16 distinct physical
+cores on one NUMA node and allocated all 32 GiB of its memory on
+that node. QEMU's main and helper threads ran on separate cores.
+
+For each run, we booted a fresh benchmark VM and executed the
+following commands.
+
+  ./Run -i 3 -c 1 dhry2reg whetstone-double
+  ./Run -i 3 -c 4 dhry2reg whetstone-double
+
+Each score is the median UnixBench index over five runs per
+configuration. The loss is 100 * (1 - PVM / KVM), calculated from
+the two medians.
+
+  Test          Copies       KVM       PVM    Loss
+  Dhrystone          1    6137.8    5957.3   2.94%
+  Whetstone          1    1633.9    1592.6   2.53%
+  Dhrystone          4   24325.1   23611.5   2.93%
+  Whetstone          4    6476.4    6331.3   2.24%
+
+Dhrystone and Whetstone spend most of their time in guest userspace.
+These results are not representative of overall PVM performance.
+Workloads that frequently trap to L1 incur substantially higher
+overhead in the current implementation.
+
+Several important performance optimizations, including PVCS and
+direct-switch, are outside the scope of this RFC. We plan to
+conduct a more comprehensive performance evaluation once these
+optimizations are in place.
+
+Future work
+===========
+
+We plan to extend PVM's feature set and improve guest performance
+by reducing virtualization overhead.
+
+  - PVCS would provide a per-vCPU page shared between KVM and a
+    modified L2 kernel. The kernel could store its current task
+    pointer in a field reserved for its own use. Loading the pointer
+    from memory would avoid the trap to L1 on a read of SP_EL0.
+
+  - With direct-switch, SVC and ERET would still trap to L1. The
+    L1 exception handlers could resume L2 directly, bypassing the
+    vCPU run loop. An ERET with a pending IRQ or SError would still
+    follow the normal path. This optimization would require no
+    changes to L2.
+
+  - To support L2 kernels built with CONFIG_ARM64_VA_BITS_48=y,
+    L1 could pass the bounds of the reserved virtual address range
+    to L2 at boot. The L2 kernel would then adjust its virtual
+    address layout to fit within that range.
+
+  - ...
+
+Questions for reviewers
+=======================
+
+  1. PVM allows cloud tenants to isolate sandboxes in separate KVM
+     guests within a single cloud VM. It requires neither virtual EL2
+     nor changes to the underlying hypervisor. Would the KVM/arm64
+     community be open to supporting PVM upstream?
+
+  2. Is it acceptable for the L2 kernel and its userspace to share
+     a single trust domain if each sandbox runs in a separate VM?
+     Are there other architectural constraints that would preclude
+     upstream support for PVM?
+
+  3. If this approach is suitable for KVM/arm64, which issues
+     should take priority in the next revision?
+
+[1] x86 PVM proposal
+    https://lore.kernel.org/lkml/20240226143630.33643-1-jiangshanlai@gmail.com/
+
+Thanks,
+Kunkun
+
+Kunkun Jiang (72):
+  KVM: arm64: pvm: Add a static key for PVM mode
+  KVM: arm64: pvm: Call VHE helpers directly from EL1
+  KVM: arm64: pvm: Add guest context-switch assembly for EL1 hosts
+  KVM: arm64: pvm: Define EL1 exception vectors for guest exits
+  KVM: arm64: pvm: Install EL1 vectors around the PVM guest run
+  KVM: arm64: pvm: Preserve the virtual PSTATE mode across guest runs
+  KVM: arm64: pvm: Switch the virtual SP_EL1 through SP_EL0
+  KVM: arm64: pvm: Keep guest DAIF masks in the vCPU context
+  KVM: arm64: pvm: Add vCPU load and put operations for EL1 hosts
+  KVM: arm64: pvm: Load guest FPSIMD state before entry
+  KVM: arm64: pvm: Context-switch CPACR_EL1
+  KVM: arm64: pvm: Context-switch SCTLR_EL1 across the guest run loop
+  KVM: arm64: pvm: Save and clear the host generic authentication key
+  KVM: arm64: pvm: Disable host debug events during guest execution
+  KVM: arm64: pvm: Skip VDISR_EL2 save and restore
+  KVM: arm64: pvm: Reflect SVC, BRK and PC/SP alignment faults to EL1
+  KVM: arm64: pvm: Fetch guest instructions on UNKNOWN exceptions
+  KVM: arm64: pvm: Emulate guest HVC instructions
+  KVM: arm64: pvm: Emulate ERET
+  KVM: arm64: pvm: Deliver pending virtual SErrors at guest entry
+  KVM: arm64: pvm: Handle system register traps and SYS instructions
+  KVM: arm64: pvm: Emulate EL1 exception state registers
+  KVM: arm64: pvm: Emulate CurrentEL, SPSel and SP_EL0
+  KVM: arm64: pvm: Virtualize guest DAIF accesses
+  KVM: arm64: pvm: Emulate thread and context ID registers
+  KVM: arm64: pvm: Initialize a software GICv3 without EL2
+  KVM: arm64: pvm: Emulate ISR_EL1 accesses
+  KVM: arm64: pvm: Emulate guest timer and counter accesses
+  KVM: arm64: pvm: Expose the virtual timer and its IRQ to userspace
+  KVM: arm64: pvm: Use the guest counter offset for PTP
+  KVM: arm64: pvm: Decouple shadow page table geometry from IPA size
+  KVM: arm64: pvm: Encode shadow permissions in stage-1 descriptors
+  KVM: arm64: pvm: Use EL1 TLB maintenance for shadow tables
+  KVM: arm64: pvm: Manage the lifetime of the user shadow MMU pool
+  KVM: arm64: pvm: Pin and reclaim user translation contexts
+  KVM: arm64: Add CONFIG_KVM_PVM to reserve the last TTBR1 PGD entry
+  KVM: arm64: pvm: Manage shadow roots for guest kernel mappings
+  KVM: arm64: pvm: Walk guest stage-1 tables
+  KVM: arm64: pvm: Install shadow mappings on guest faults
+  KVM: arm64: pvm: Switch shadow translation state at guest entry
+  KVM: arm64: pvm: Invalidate shadow aliases on host mapping changes
+  KVM: arm64: pvm: Write-protect shadow mappings after a dirty-log batch
+  KVM: arm64: pvm: Treat GFNs as young for MMU notifier aging
+  KVM: arm64: pvm: Synchronize guest caches across shadow contexts
+  KVM: arm64: pvm: Retry failed instruction fetches through guest memory
+  KVM: arm64: pvm: Emulate basic EL1 TLBI operations
+  KVM: arm64: pvm: Emulate AT S1E1R with the guest walker
+  KVM: arm64: pvm: Emulate DC IVAC and reflect EL0 cache traps
+  KVM: arm64: pvm: Recover missing MMIO abort syndrome information
+  KVM: Allow architectures to restrict dirty logging modes
+  KVM: arm64: pvm: Restrict memory backing and pre-fault requests
+  KVM: arm64: pvm: Limit guest features to the EL1 execution model
+  KVM: arm64: pvm: Reject SError injection with a syndrome
+  KVM: arm64: pvm: Enable PVM on compatible EL1 hosts
+  KVM: arm64: pvm: Set the user shadow pool multiplier for new VMs
+  KVM: arm64: pvm: Handle common sysreg traps in the vCPU run loop
+  KVM: arm64: pvm: Deliver guest SVCs in the vCPU run loop
+  KVM: arm64: pvm: Emulate guest ERET in the vCPU run loop
+  KVM: arm64: pvm: Handle counter reads in the vCPU run loop
+  KVM: arm64: pvm: Allocate private hardware ASIDs for shadow
+    translations
+  KVM: arm64: pvm: Scope shadow TLB invalidation to the affected
+    contexts
+  KVM: arm64: pvm: Reduce full TLB flushes around TTBR switches
+  KVM: arm64: pvm: Index shadow leaves and page-table dependencies
+  KVM: arm64: pvm: Invalidate shadow mappings through reverse indices
+  KVM: arm64: pvm: Batch TLB maintenance for reverse-map invalidation
+  KVM: arm64: pvm: Scope single-address guest TLB invalidations
+  KVM: arm64: pvm: Preserve global mappings on guest ASID invalidation
+  KVM: arm64: pvm: Skip ASID walks of proven global-only kernel shadows
+  KVM: arm64: pvm: Batch TLB maintenance when removing ASID mappings
+  KVM: arm64: pvm: Emulate range and Outer Shareable TLBIs
+  KVM: arm64: pvm: Batch targeted invalidation of kernel shadow ranges
+  KVM: arm64: pvm: Limit TLB maintenance after a shadow leaf fault
+
+Qinxiong Yang (4):
+  KVM: arm64: pvm: Use EL1 state for exception recovery and panic
+  KVM: arm64: pvm: Emulate the GICv3 CPU interface
+  KVM: arm64: Dispatch pending AArch64 EL1 IRQ exceptions
+  KVM: arm64: pvm: Deliver VGIC interrupts without hardware LRs
+
+Tong Lu (3):
+  KVM: arm64: pvm: Back the guest virtual timer with an hrtimer
+  KVM: arm64: pvm: Handle WFx traps and virtual timer wakeups
+  KVM: arm64: pvm: Trace software timer expiry and IRQ line updates
+
+Xiaodong Xie (6):
+  KVM: arm64: pvm: Emulate EL1 translation registers
+  KVM: arm64: pvm: Emulate SCTLR_EL1
+  KVM: arm64: pvm: Emulate CPACR_EL1
+  KVM: arm64: pvm: Emulate cache discovery and maintenance operations
+  KVM: arm64: pvm: Stub guest debug register accesses
+  KVM: arm64: pvm: Filter guest ID registers and userspace writes
+
+Yuyi Hu (1):
+  KVM: arm64: Share AArch64 exception entry calculations
+
+ Documentation/ABI/testing/sysfs-kernel-pvm    |   18 +
+ .../admin-guide/kernel-parameters.txt         |    9 +
+ Documentation/arch/arm64/memory.rst           |   15 +
+ Documentation/virt/kvm/api.rst                |   12 +
+ Documentation/virt/kvm/arm/index.rst          |    1 +
+ Documentation/virt/kvm/arm/pvm.rst            |   59 +
+ Documentation/virt/kvm/devices/vcpu.rst       |   10 +
+ MAINTAINERS                                   |    1 +
+ arch/arm64/include/asm/assembler.h            |    2 +-
+ arch/arm64/include/asm/esr.h                  |    9 +
+ arch/arm64/include/asm/insn.h                 |    4 +
+ arch/arm64/include/asm/kvm_asm.h              |   13 +-
+ arch/arm64/include/asm/kvm_emulate.h          |  138 +++
+ arch/arm64/include/asm/kvm_hcall.h            |    4 +-
+ arch/arm64/include/asm/kvm_host.h             |   77 +-
+ arch/arm64/include/asm/kvm_hyp.h              |    1 +
+ arch/arm64/include/asm/kvm_mmu.h              |    9 +-
+ arch/arm64/include/asm/kvm_pgtable.h          |   56 +-
+ arch/arm64/include/asm/kvm_pvm.h              |   40 +
+ arch/arm64/include/asm/memory.h               |   14 +-
+ arch/arm64/include/asm/sysreg.h               |    9 +
+ arch/arm64/include/asm/virt.h                 |   15 +
+ arch/arm64/kernel/asm-offsets.c               |    6 +
+ arch/arm64/kernel/proton-pack.c               |    7 +-
+ arch/arm64/kvm/Kconfig                        |   16 +
+ arch/arm64/kvm/Makefile                       |    3 +
+ arch/arm64/kvm/arch_timer.c                   |   89 +-
+ arch/arm64/kvm/arm.c                          |  234 +++-
+ arch/arm64/kvm/debug.c                        |    3 +
+ arch/arm64/kvm/emulate-nested.c               |   62 +-
+ arch/arm64/kvm/fpsimd.c                       |   17 +-
+ arch/arm64/kvm/guest.c                        |   22 +-
+ arch/arm64/kvm/handle_exit.c                  |  124 +-
+ arch/arm64/kvm/hyp/exception.c                |   79 +-
+ arch/arm64/kvm/hyp/include/hyp/adjust_pc.h    |   75 +-
+ arch/arm64/kvm/hyp/include/hyp/fault.h        |    6 +
+ arch/arm64/kvm/hyp/include/hyp/switch.h       |  404 ++++++-
+ arch/arm64/kvm/hyp/include/hyp/sysreg-sr.h    |   19 +-
+ arch/arm64/kvm/hyp/pgtable.c                  |  377 +++++-
+ arch/arm64/kvm/hyp/pvm-entry.S                |  182 +++
+ arch/arm64/kvm/hyp/pvm-switch.S               |  188 +++
+ arch/arm64/kvm/hyp/vhe/Makefile               |    2 +
+ arch/arm64/kvm/hyp/vhe/debug-sr.c             |    6 +
+ arch/arm64/kvm/hyp/vhe/switch.c               |  331 +++++-
+ arch/arm64/kvm/hyp/vhe/tlb.c                  |   43 +
+ arch/arm64/kvm/hypercalls.c                   |    4 +
+ arch/arm64/kvm/inject_fault.c                 |   15 +-
+ arch/arm64/kvm/mmu.c                          |  493 +++++++-
+ arch/arm64/kvm/ptdump.c                       |    2 +-
+ arch/arm64/kvm/pvm/at.c                       |  103 ++
+ arch/arm64/kvm/pvm/cache.c                    |  109 ++
+ arch/arm64/kvm/pvm/exception.c                |  174 +++
+ arch/arm64/kvm/pvm/mmu.c                      | 1010 +++++++++++++++++
+ arch/arm64/kvm/pvm/mmu.h                      |  152 +++
+ arch/arm64/kvm/pvm/pvm.c                      |  113 ++
+ arch/arm64/kvm/pvm/pvm.h                      |   19 +
+ arch/arm64/kvm/pvm/rmap.c                     |  707 ++++++++++++
+ arch/arm64/kvm/pvm/rmap.h                     |   69 ++
+ arch/arm64/kvm/pvm/rv_timer.c                 |  617 ++++++++++
+ arch/arm64/kvm/pvm/rv_timer.h                 |   79 ++
+ arch/arm64/kvm/pvm/tlbi.c                     |  384 +++++++
+ arch/arm64/kvm/pvm/tlbi.h                     |   38 +
+ arch/arm64/kvm/pvm/trace_rv.h                 |  100 ++
+ arch/arm64/kvm/pvm/vgic.c                     |  397 +++++++
+ arch/arm64/kvm/pvm/walk.c                     |  459 ++++++++
+ arch/arm64/kvm/reset.c                        |    5 +
+ arch/arm64/kvm/sys_regs.c                     |  886 +++++++++++++--
+ arch/arm64/kvm/sys_regs.h                     |    5 +
+ arch/arm64/kvm/vgic-sys-reg-v3.c              |    9 +
+ arch/arm64/kvm/vgic/vgic-init.c               |   32 +-
+ arch/arm64/kvm/vgic/vgic-mmio-v3.c            |   39 +-
+ arch/arm64/kvm/vgic/vgic-v3.c                 |   46 +-
+ arch/arm64/kvm/vgic/vgic.c                    |   32 +-
+ arch/arm64/kvm/vgic/vgic.h                    |    5 +
+ arch/arm64/mm/context.c                       |   15 +-
+ arch/arm64/mm/mmu.c                           |    4 +-
+ include/kvm/arm_arch_timer.h                  |    2 +-
+ include/linux/kvm_host.h                      |   23 +
+ virt/kvm/kvm_main.c                           |   33 +-
+ 79 files changed, 8603 insertions(+), 388 deletions(-)
+
+----------------------------------------------------------------------
+
