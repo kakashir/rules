@@ -1,0 +1,741 @@
+
+On /root/mail/repo:
+From 9b8dd9558b to f49c216f82
+KVM mailing list update from 9b8dd9558b to f49c216f82
+
+Top 15 contributor Email domains (Based on Email Body)
+
+     10 linux.alibaba.com
+      5 siemens.com
+      5 kernel.org
+      3 gmail.com
+      1 proton.me
+      1 ncti-gba.cn
+
+Top 15 contributors (Based on Email Body)
+
+     10  Jiangtian Feng <jiangtianfeng@linux.alibaba.com>
+      5  Haseeb Ashraf <haseeb.ashraf@siemens.com>
+      4  Yosry Ahmed <yosry@kernel.org>
+      3  Peng Hao <flyingpenghao@gmail.com>
+      1  zengwenzheng <zengwenzheng@ncti-gba.cn>
+      1  Yuma Kurogome <yuma.kurogome@proton.me>
+      1  "GUO Ren (XuanTie)" <guoren@kernel.org>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: nVMX: Fixes for handling PERF_GLOBAL_CTRL
+[PATCH 0/3] KVM: nVMX: Fixes for handling PERF_GLOBAL_CTRL
+Author: Yosry Ahmed <yosry@kernel.org>
+
+A few fixes for handling PERF_GLOBAL_CTRL with a nested VM:
+
+- Broken sharing of PERF_GLOBAL_CTRL for a mediated vPMU when L1 does
+  not load it on nested VM-Enter or VM-Exit.
+
+- Broken restore of PERF_GLOBAL_CTRL when restoring into L2 and doing
+  KVM_SET_MSRS before KVM_SET_NESTED_STATE.
+
+- Not correctly restoring L1's PERF_GLOBAL_CTRL on hardware VM-Fail.
+
+Yosry Ahmed (3):
+  KVM: nVMX: Sync shared PERF_GLOBAL_CTRL on nested transitions
+  KVM: nVMX: Load PERF_GLOBAL_CTRL from vmcs12 only on VM-Enter
+  KVM: nVMX: Restore PERF_GLOBAL_CTRL on late hardware VM-Fail
+
+ arch/x86/kvm/vmx/nested.c | 74 +++++++++++++++++++++++++++++++--------
+ arch/x86/kvm/vmx/vmx.h    |  8 +++--
+ 2 files changed, 64 insertions(+), 18 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: nVMX: Sync shared PERF_GLOBAL_CTRL on nested transitions
+[PATCH 1/3] KVM: nVMX: Sync shared PERF_GLOBAL_CTRL on nested transitions
+Author: Yosry Ahmed <yosry@kernel.org>
+
+For a mediated vPMU, propagate global_ctrl into the active VMCS's
+GUEST_IA32_PERF_GLOBAL_CTRL field on nested VM-Enter and nested VM-Exit
+whenever PERF_GLOBAL_CTRL is not loaded from vmcs12.
+
+Architecturally, when a VMCS does not load PERF_GLOBAL_CTRL on VM-Enter
+or VM-Exit (i.e. VM_{ENTRY,EXIT}_LOAD_IA32_PERF_GLOBAL_CTRL is clear),
+host and guest share PERF_GLOBAL_CTRL and the transition leaves it
+unmodified.
+
+With a mediated vPMU, KVM unconditionally loads PERF_GLOBAL_CTRL from
+the VMCS on VM-Enter into both L1 and L2 (and zeros it on VM-Exit) so
+guest counters are only enabled while running in the guest and cannot
+count in the host.  Because KVM only writes GUEST_IA32_PERF_GLOBAL_CTRL
+in the active VMCS when emulating a write to PERF_GLOBAL_CTRL, vmcs02
+and vmcs01 are only updated across nested transitions when vmcs12 loads
+PERF_GLOBAL_CTRL (and the guest vPMU exposes it).
+
+As a result, when vmcs12 does not load PERF_GLOBAL_CTRL:
+
+  - On nested VM-Enter, hardware loads vmcs02's stale value (or 0 on
+    first entry, silently disabling all counters in L2) instead of L1's
+    value.
+
+  - On nested VM-Exit, hardware loads vmcs01's stale value (from before
+    nested VM-Enter) instead of L2's up-to-date value.
+
+This also applies to a v1 mediated vPMU, where the guest has no
+PERF_GLOBAL_CTRL, yet host hardware still relies on it to gate the
+guest's counters.
+
+Opportunistically move __kvm_emulate_msr_write() out of WARN_ON_ONCE()
+in both paths to avoid hiding side-effecting logic inside a WARN macro.
+
+Fixes: d3ba32d1ff2a ("KVM: x86/pmu: Load/save GLOBAL_CTRL via entry/exit fields for mediated PMU")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yosry Ahmed <yosry@kernel.org>
+---
+ arch/x86/kvm/vmx/nested.c | 40 +++++++++++++++++++++++++++++++--------
+ 1 file changed, 32 insertions(+), 8 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86/mmu: Read parent SPTE under tdp_mmu_pages_lock in NX recovery
+[PATCH] KVM: x86/mmu: Read parent SPTE under tdp_mmu_pages_lock in NX recovery
+Author: Yuma Kurogome <yuma.kurogome@proton.me>
+
+When recovering a TDP MMU NX huge page, read the parent SPTE before the
+shadow page is taken off the list of possible NX huge pages, i.e. while
+holding tdp_mmu_pages_lock, instead of after dropping the lock.
+
+A task that zaps the parent SPTE of a shadow page on the list then takes
+tdp_mmu_pages_lock to remove the shadow page from the list, all in the
+RCU critical section in which it reached the parent page table. If the
+parent is itself on the list, the recovery worker can zap the parent in
+between, at which point the child is still on the list. If the worker
+then reschedules, and thus starts a new RCU critical section, that
+section doesn't protect the parent, and reading the child's sp->ptep is
+a use-after-free.
+
+While a shadow page is on the list, its parent can't have been freed. If
+the parent SPTE still points at the shadow page, the parent hasn't been
+handed to call_rcu() yet, i.e. the worker's RCU critical section also
+keeps it alive for the subsequent CMPXCHG. If the parent SPTE was
+zapped, the zapping task is still in the RCU critical section in which
+it reached the parent.
+
+A parent page table can be on the list only if the host maps the memory
+with a 1GiB page.
+
+  BUG: KASAN: use-after-free in kvm_tdp_mmu_zap_possible_nx_huge_page+0xf0/=
+0x290
+  Read of size 8 at addr ffff888103545000 by task kvm-nx-lpage-re/81
+  Call Trace:
+   kvm_tdp_mmu_zap_possible_nx_huge_page+0xf0/0x290
+   kvm_recover_nx_huge_pages+0x765/0xa30
+   kvm_nx_huge_page_recovery_worker+0xe6/0x140
+   vhost_task_fn+0x161/0x330
+
+The splat was obtained with added delays to widen the race.
+
+Fixes: a57750909580 ("KVM: x86/mmu: Recover TDP MMU NX huge pages using MMU=
+ read lock")
+Cc: stable@vger.kernel.org
+Assisted-by: Claude:claude-opus-5-6
+Signed-off-by: Yuma Kurogome <yuma.kurogome@proton.me>
+---
+ arch/x86/kvm/mmu/mmu.c     | 19 ++++++++++++++++++-
+ arch/x86/kvm/mmu/tdp_mmu.c | 13 +++++++++++--
+ arch/x86/kvm/mmu/tdp_mmu.h |  3 ++-
+ 3 files changed, 31 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: x86/mmu: Don't skip the last rmap when aging an unaligned gfn range
+[PATCH 1/3] KVM: x86/mmu: Don't skip the last rmap when aging an unaligned gfn range
+Author: Peng Hao <flyingpenghao@gmail.com>
+
+kvm_rmap_age_gfn_range() steps the gfn by the hugepage size, starting from
+range->start.  If range->start isn't aligned to the hugepage size, the last
+step can jump past range->end while the final rmap hasn't been visited yet.
+E.g. for a 2M walk of [0x1ff, 0x201), only the rmap covering 0x1ff is
+checked, and the one covering 0x200 is skipped.
+
+DAMON's vaddr mode can generate such ranges, as it ages a hugepage with
+[addr, addr + size), where addr is a random sampling address.  The page
+being sampled is always covered, but the Accessed bits of shadow MMU
+hugepage SPTEs in the tail of the range are neither tested nor cleared.
+This only affects the accuracy of aging.
+
+Walk the rmaps from the first to the last one instead, as the walk did
+before it was made lockless, and as for_each_slot_rmap_range() still does.
+
+Fixes: af3b6a9eba48 ("KVM: x86/mmu: Walk rmaps (shadow MMU) without holding mmu_lock when aging gfns")
+Signed-off-by: Peng Hao <flyingpeng@tencent.com>
+---
+ arch/x86/kvm/mmu/mmu.c | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: timer: Don't report an unexpired timer as expired
+[PATCH v3 1/4] KVM: arm64: timer: Don't report an unexpired timer as expired
+Author: Haseeb Ashraf <haseebashraf091@gmail.com>
+
+
+kvm_counter_compute_delta() returns the time left before a guest
+deadline in ns, and 0 means that the timer has expired:
+kvm_hrtimer_expire() raises the interrupt, read_timer_ctl() sets
+ISTATUS, and kvm_bg_timer_expire() wakes the vCPU.
+
+cyclecounter_cyc2ns() multiplies the distance by mult in 64 bits. When
+the deadline is further than 2^(64 - shift) ns away (about 37 minutes
+with a 1GHz counter), such as an all-ones CVAL, the product wraps and
+the result is the remaining time modulo that period. This is only ever
+too short, and the callers cope by checking the deadline again and
+rearming the timer. But it is 0 when the distance is a multiple of the
+period, and the timer is then taken for expired. With a 1GHz counter
+and an all-ones CVAL this happens for one counter tick every 2^41
+ticks.
+
+Without a wrap, a distance of 2^32 cycles or more cannot convert to 0
+ns, so a 0 for such a distance is a wrap. Return the longest delay
+cyc2ns() can express instead. The timer then fires early, as it already
+does for any other far away deadline, and the callers check again. Every
+other result, and the fractional ns carried in ns_frac, is unchanged.
+
+Fixes: 1c5631c73fc2 ("KVM: arm/arm64: Handle forward time correction gracefully")
+Signed-off-by: Haseeb Ashraf <haseeb.ashraf@siemens.com>
+---
+ arch/arm64/kvm/arch_timer.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Work around AmpereOne timer erratum AC04_CPU_14
+[PATCH v3 0/4] KVM: arm64: Work around AmpereOne timer erratum AC04_CPU_14
+Author: Haseeb Ashraf <haseebashraf091@gmail.com>
+
+
+AmpereOne AC04 and AC04_1 r0p0 are affected by erratum AC04_CPU_14:
+when a timer compare value is at least 2^63 counts away from the
+counter, the timer condition can be inverted. An enabled virtual timer
+with CVAL set to all ones can therefore assert ISTATUS and deliver an
+interrupt that does not clear, which can leave the guest stalled. Such
+a CVAL is a valid deadline that any guest may program, and the
+architecture requires that the timer does not fire before it.
+
+KVM already emulates the timers for a broken CNTVOFF_EL2 and for a
+missing CNTPOFF_EL2: the registers trap, the vCPU holds the guest's
+CVAL, and the hardware gets a value derived from it. Patch 2 forces
+that emulation on the affected CPUs, with a zero offset too and for any
+host mode, and adds the only new logic: a limit on the distance between
+the CVAL given to the hardware and the counter, in timer_apply_offset().
+As for the broken CNTVOFF_EL2, a guest hypervisor leaves the erratum to
+L0.
+
+Patch 1 is a separate fix: kvm_counter_compute_delta() can return 0,
+which means expired, for a timer that is far from its deadline, and the
+workaround relies on it for every trapped CTL read. Patch 3 lets the
+host emulate the virtual timer registers of protected guests, as it
+does for the physical timer. Patch 4 adds a selftest for deadlines 2^63
+counts ahead.
+
+Testing
+=======
+
+The problem was first seen on AmpereOne with QNX as an L1 guest
+hypervisor and as an L2 guest: both stalled on a timer interrupt that
+never cleared. Both stalls reproduce without this series and are
+resolved with it.
+
+Under QEMU TCG, with a test-only CPU property that makes the generic
+timers compare signed, as the erratum does, and the AmpereOne MIDR (TCG
+checks the behaviour, not the timing or the performance):
+
+ - Without the series, the existing arch_timer_edge_cases test fails in
+   VHE and protected nVHE mode, and the plain and protected WFI tests
+   reproduce the all-ones deadline failure.
+ - With the series, arch_timer, arch_timer_edge_cases (including the new
+   far-deadline check) and the WFI tests pass in VHE, nested (VHE+NV2),
+   nVHE, protected nVHE and protected hVHE. hello_el2 passes in nested
+   mode, and both protected modes pass the protected WFI test.
+ - With correct timers, the same tests pass in VHE and protected nVHE,
+   with the AmpereOne MIDR (workaround active) and with a stock CPU
+   (workaround inactive).
+
+The QEMU change and the protected-guest WFI test are available on
+request.
+
+The series applies on top of 87b69755cfd3.
+
+Changes since v2:
+
+ - Reuse the broken CNTVOFF_EL2 and missing CNTPOFF_EL2 emulation as it
+   is, forced on the affected CPUs and also with a zero offset, instead
+   of a separate code path. This is one patch, and has no host mode
+   restriction (nVHE is covered too). The counter is trapped with an
+   offset only, as before.
+ - Drop the handling of missing FEAT_ECV: these CPUs always have it.
+ - Do not apply the workaround in a guest hypervisor: only match CPUs
+   that implement both FEAT_VHE and FEAT_E2H0, so that L0 alone handles
+   the erratum.
+ - pKVM: do not emulate the registers in EL2, let the host do it as for
+   the physical timer. With the erratum, EL2 no longer writes its own
+   copy of the vtimer state back to the hardware.
+ - Drop the KUnit test and use counter values valid for any counter
+   width in the selftest.
+ - Replace the patch that made the cycles to ns conversion overflow safe
+   with a smaller one: do not return 0 when the conversion wraps for a
+   far away deadline.
+
+Changes since v1:
+
+ - Add a Fixes tag to the cycle-to-nanosecond conversion fix.
+ - Remove the AArch32 virtual timer register additions and correct the
+   hardware CVAL translation when the CNTVOFF workaround is active.
+ - Handle the virtual timer accesses of protected guests in EL2 rather
+   than forwarding them to the host, in a separate patch.
+ - Require KUNIT=y and make the KUnit tests table-driven boundary
+   checks.
+ - Replace the far-deadline and nested selftests with one short check
+   in arch_timer_edge_cases that does not wait.
+ - Update the testing results.
+
+v2: https://lore.kernel.org/kvmarm/cover.1798440271.git.haseeb.ashraf@siemens.com/
+v1: https://lore.kernel.org/kvmarm/cover.1796901286.git.haseeb.ashraf@siemens.com/
+
+Haseeb Ashraf (4):
+  KVM: arm64: timer: Don't report an unexpired timer as expired
+  KVM: arm64: Work around AmpereOne timer erratum AC04_CPU_14
+  KVM: arm64: pkvm: Let the host emulate the vtimer registers
+  KVM: selftests: arm64: Test timer deadlines 2^63 counts ahead
+
+ Documentation/arch/arm64/silicon-errata.rst   |  2 +
+ arch/arm64/Kconfig                            | 20 +++++++
+ arch/arm64/kernel/cpu_errata.c                | 34 +++++++++++
+ arch/arm64/kvm/arch_timer.c                   | 51 +++++++++++++---
+ arch/arm64/kvm/hyp/nvhe/hyp-main.c            |  9 +++
+ arch/arm64/kvm/hyp/nvhe/sys_regs.c            |  3 +
+ arch/arm64/kvm/hyp/nvhe/timer-sr.c            |  7 ++-
+ arch/arm64/kvm/hyp/vhe/switch.c               |  8 ++-
+ arch/arm64/tools/cpucaps                      |  1 +
+ include/kvm/arm_arch_timer.h                  | 58 ++++++++++++++++++-
+ .../kvm/arm64/arch_timer_edge_cases.c         | 58 +++++++++++++++++++
+ 11 files changed, 235 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  IOMMU: Add safe group handling for PCI resets
+[PATCH v4 1/9] IOMMU: Add safe group handling for PCI resets
+Author: Jiangtian Feng <jiangtianfeng@linux.alibaba.com>
+
+PCI reset preparation and restoration can race with group removal,
+reprobe and handle replacement. Serialize group lookup with
+iommu_probe_device_lock and hold a group reference and the group mutex
+through each operation.
+
+Track reset cookie and depth across prepare/done so nested resets,
+release/reprobe and stale completion cannot restore the wrong group
+device generation. Reject new preparation until stale depth is drained.
+
+Check DMA aliases when preparing a reset and when attaching a newly
+probed device. Reject aliases of blocked devices, including non-ATS
+siblings, and skip release-domain attachment only when pre-attach
+validation rejected the device. Preserve non-ATS and non-IOMMU no-op
+paths.
+
+Signed-off-by: Jiangtian Feng <jiangtianfeng@linux.alibaba.com>
+---
+ drivers/iommu/iommu.c | 269 +++++++++++++++++++++++++++++++++++++-----
+ drivers/pci/ats.c     |   7 +-
+ include/linux/iommu.h |  12 ++
+ include/linux/pci.h   |   4 +
+ 4 files changed, 262 insertions(+), 30 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  PCI: Block IOMMU activity during slot and bus resets
+[PATCH v4 0/9] PCI: Block IOMMU activity during slot and bus resets
+Author: Jiangtian Feng <jiangtianfeng@linux.alibaba.com>
+
+Slot and bus resets can reset several functions and downstream devices.
+This series blocks IOMMU activity before the physical reset and restores
+it before driver reset_done callbacks.
+
+The reset path uses referenced scopes and rechecks the topology. It
+restores PCI config, ACS and PASID state before IOMMU RID/PASID state and
+ATS re-enable, then invokes driver callbacks only after the entire scope
+has recovered.
+
+It also fixes reset object lifetime and lock context handling for IOMMU
+groups, hotplug slots and subordinate buses, and propagates transient
+reset serialization failures through PowerPC EEH.
+
+Ordinary function reset behavior is unchanged. AER PCI_RESET_NO_RESTORE
+is outside the new IOMMU blocking coverage.
+
+---
+
+Changes in v4:
+- Complete locked link retraining and rollback, fail-fast public reset
+  locking and PowerNV -EAGAIN propagation.
+- Track reset cookie/depth across nested completion and release/reprobe;
+  reject blocked-alias probing and avoid release-domain attachment after
+  pre-attach rejection.
+- Use stable VFIO slot membership, per-slot multi-slot reset and precise
+  -ENOTTY-only fallback.
+- Expand production-path KUnit coverage to 39 cases, including hotplug
+  alias probing, deinit, retrain contention and multi-slot cleanup.
+- Fix intermediate-build dependencies, reduced-configuration stubs and
+  kernel-doc.
+
+Validation:
+- ARM64 W=1 object builds at each of the nine patches.
+- LOCKDEP, no-LOCKDEP and KASAN+DEBUG_KOBJECT_RELEASE QEMU: 39/39 each.
+- PowerPC PowerNV hotplug, EEH and pseries objects built with Clang 17
+  and LLD.
+- Reduced builds: no-IOMMU, no-IOV, no-KUnit, PCI_QUIRKS=n and
+  PCIEPORTBUS=n.
+- L3 security review: no findings.
+- checkpatch: no errors.
+
+AI-assisted code analysis and KUnit development were used during this
+rework.
+
+v3: <20261223074336.1022834-1-jiangtianfeng@linux.alibaba.com>
+
+Jiangtian Feng (9):
+  IOMMU: Add safe group handling for PCI resets
+  PCI: Retain slot and bus references during resets
+  PCI: Serialize hotplug resets and add locked bus wait
+  PCI: host-common: Use locked reset during root-port recovery
+  powerpc/EEH: Propagate rescan lock state through PE resets
+  PCI: Serialize public bridge resets with rescan/remove
+  PCI: Block IOMMU activity during slot and bus resets
+  VFIO: PCI: Retain reset slot references
+  PCI: KUnit: Test IOMMU-aware slot and bus resets
+
+ arch/powerpc/include/asm/eeh.h               |    2 +-
+ arch/powerpc/include/asm/ppc-pci.h           |    1 +
+ arch/powerpc/kernel/eeh.c                    |   46 +-
+ arch/powerpc/kernel/eeh_driver.c             |    2 +-
+ arch/powerpc/platforms/powernv/eeh-powernv.c |   15 +-
+ arch/powerpc/platforms/pseries/eeh_pseries.c |    3 +-
+ drivers/iommu/iommu-priv.h                   |   11 +
+ drivers/iommu/iommu.c                        |  354 +++-
+ drivers/pci/Kconfig                          |   10 +
+ drivers/pci/ats.c                            |    7 +-
+ drivers/pci/controller/pci-host-common.c     |    2 -
+ drivers/pci/hotplug/pci_hotplug_core.c       |    9 +-
+ drivers/pci/hotplug/pciehp.h                 |    6 +-
+ drivers/pci/hotplug/pciehp_ctrl.c            |    2 +-
+ drivers/pci/hotplug/pciehp_hpc.c             |   22 +-
+ drivers/pci/hotplug/pciehp_pci.c             |   30 +-
+ drivers/pci/hotplug/pnv_php.c                |   12 +-
+ drivers/pci/hotplug/s390_pci_hpc.c           |    3 +-
+ drivers/pci/iov.c                            |   10 +-
+ drivers/pci/pci.c                            | 1046 ++++++++--
+ drivers/pci/pci.h                            |    9 +
+ drivers/pci/pci_kunit_group_test.c           |  691 +++++++
+ drivers/pci/pci_kunit_test.c                 | 1941 ++++++++++++++++++
+ drivers/pci/pcie/bwctrl.c                    |   33 +-
+ drivers/pci/quirks.c                         |   30 +-
+ drivers/pci/slot.c                           |   13 +-
+ drivers/vfio/pci/vfio_pci_core.c             |   55 +-
+ include/linux/iommu.h                        |   12 +
+ include/linux/pci.h                          |   17 +
+ include/linux/pci_hotplug.h                  |    4 +-
+ include/linux/vfio_pci_core.h                |    1 +
+ 31 files changed, 4157 insertions(+), 242 deletions(-)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From 71def35aee to 6cdf90db70
+KVM mailing list update from 71def35aee to 6cdf90db70
+
+Top 15 contributor Email domains (Based on Email Body)
+
+      5 siemens.com
+      4 samsung.com
+      1 kylinos.cn
+
+Top 15 contributors (Based on Email Body)
+
+      5  Haseeb Ashraf <haseeb.ashraf@siemens.com>
+      3  Donghyun Cha <dhyun.cha@samsung.com>
+      1  =?UTF-8?B?7LCo64+Z7ZiE?= <dhyun.cha@samsung.com>
+      1  Minhong He <heminhong@kylinos.cn>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+New:  KVM: arm64: Validate the host vCPU's VM in ctxt_has_mte()
+[PATCH] KVM: arm64: Validate the host vCPU's VM in ctxt_has_mte()
+Author: Minhong He <heminhong@kylinos.cn>
+
+Under pKVM, a host vCPU's ->kvm is host-writable, while ctxt_has_mte()
+follows it through kern_hyp_va() and dereferences kvm->arch.flags via
+kvm_has_mte() without validating it first.
+
+A malicious host can therefore point ->kvm at any address in the hyp
+linear map: an unmapped one faults at EL2 and panics the hypervisor,
+taking every protected VM down with it, while a mapped one lets the
+host probe bit 1 of an arbitrary word indirectly through the TFSR_EL1
+save/restore decision.
+
+Resolve the VM through vcpu_get_kvm()/vcpu_put_kvm(), as already done
+for enter_exception64() by commit cf533b4d3630 ("KVM: arm64: Validate the
+host vCPU's VM before reading it under pKVM"). A loaded (protected)
+vCPU resolves to the hyp VM directly; an unloaded host vCPU's ->kvm
+is read once and pinned, and a pointer the host never shared leaves
+TFSR handling disabled, matching the enter_exception64() behaviour.
+
+Note that this helper runs on both the host and guest save/restore
+paths, so a non-protected VM pays one pin/unpin pair per call, whereas
+protected VMs take the hyp VM fast path and are unaffected. The sibling
+ctxt_has_*() helpers share the same pattern and will be addressed
+separately.
+
+Fixes: ea7fc1bb1cd1b ("KVM: arm64: Introduce MTE VM feature")
+Cc: stable@vger.kernel.org
+Signed-off-by: Minhong He <heminhong@kylinos.cn>
+---
+ arch/arm64/kvm/hyp/include/hyp/sysreg-sr.h | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: timer: Don't report an unexpired timer as expired
+[PATCH v3 1/4] KVM: arm64: timer: Don't report an unexpired timer as expired
+Author: Haseeb Ashraf <haseebashraf091@gmail.com>
+
+
+kvm_counter_compute_delta() returns the time left before a guest
+deadline in ns, and 0 means that the timer has expired:
+kvm_hrtimer_expire() raises the interrupt, read_timer_ctl() sets
+ISTATUS, and kvm_bg_timer_expire() wakes the vCPU.
+
+cyclecounter_cyc2ns() multiplies the distance by mult in 64 bits. When
+the deadline is further than 2^(64 - shift) ns away (about 37 minutes
+with a 1GHz counter), such as an all-ones CVAL, the product wraps and
+the result is the remaining time modulo that period. This is only ever
+too short, and the callers cope by checking the deadline again and
+rearming the timer. But it is 0 when the distance is a multiple of the
+period, and the timer is then taken for expired. With a 1GHz counter
+and an all-ones CVAL this happens for one counter tick every 2^41
+ticks.
+
+Without a wrap, a distance of 2^32 cycles or more cannot convert to 0
+ns, so a 0 for such a distance is a wrap. Return the longest delay
+cyc2ns() can express instead. The timer then fires early, as it already
+does for any other far away deadline, and the callers check again. Every
+other result, and the fractional ns carried in ns_frac, is unchanged.
+
+Fixes: 1c5631c73fc2 ("KVM: arm/arm64: Handle forward time correction gracefully")
+Signed-off-by: Haseeb Ashraf <haseeb.ashraf@siemens.com>
+---
+ arch/arm64/kvm/arch_timer.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Work around AmpereOne timer erratum AC04_CPU_14
+[PATCH v3 0/4] KVM: arm64: Work around AmpereOne timer erratum AC04_CPU_14
+Author: Haseeb Ashraf <haseebashraf091@gmail.com>
+
+
+AmpereOne AC04 and AC04_1 r0p0 are affected by erratum AC04_CPU_14:
+when a timer compare value is at least 2^63 counts away from the
+counter, the timer condition can be inverted. An enabled virtual timer
+with CVAL set to all ones can therefore assert ISTATUS and deliver an
+interrupt that does not clear, which can leave the guest stalled. Such
+a CVAL is a valid deadline that any guest may program, and the
+architecture requires that the timer does not fire before it.
+
+KVM already emulates the timers for a broken CNTVOFF_EL2 and for a
+missing CNTPOFF_EL2: the registers trap, the vCPU holds the guest's
+CVAL, and the hardware gets a value derived from it. Patch 2 forces
+that emulation on the affected CPUs, with a zero offset too and for any
+host mode, and adds the only new logic: a limit on the distance between
+the CVAL given to the hardware and the counter, in timer_apply_offset().
+As for the broken CNTVOFF_EL2, a guest hypervisor leaves the erratum to
+L0.
+
+Patch 1 is a separate fix: kvm_counter_compute_delta() can return 0,
+which means expired, for a timer that is far from its deadline, and the
+workaround relies on it for every trapped CTL read. Patch 3 lets the
+host emulate the virtual timer registers of protected guests, as it
+does for the physical timer. Patch 4 adds a selftest for deadlines 2^63
+counts ahead.
+
+Testing
+=======
+
+The problem was first seen on AmpereOne with QNX as an L1 guest
+hypervisor and as an L2 guest: both stalled on a timer interrupt that
+never cleared. Both stalls reproduce without this series and are
+resolved with it.
+
+Under QEMU TCG, with a test-only CPU property that makes the generic
+timers compare signed, as the erratum does, and the AmpereOne MIDR (TCG
+checks the behaviour, not the timing or the performance):
+
+ - Without the series, the existing arch_timer_edge_cases test fails in
+   VHE and protected nVHE mode, and the plain and protected WFI tests
+   reproduce the all-ones deadline failure.
+ - With the series, arch_timer, arch_timer_edge_cases (including the new
+   far-deadline check) and the WFI tests pass in VHE, nested (VHE+NV2),
+   nVHE, protected nVHE and protected hVHE. hello_el2 passes in nested
+   mode, and both protected modes pass the protected WFI test.
+ - With correct timers, the same tests pass in VHE and protected nVHE,
+   with the AmpereOne MIDR (workaround active) and with a stock CPU
+   (workaround inactive).
+
+The QEMU change and the protected-guest WFI test are available on
+request.
+
+The series applies on top of 87b69755cfd3.
+
+Changes since v2:
+
+ - Reuse the broken CNTVOFF_EL2 and missing CNTPOFF_EL2 emulation as it
+   is, forced on the affected CPUs and also with a zero offset, instead
+   of a separate code path. This is one patch, and has no host mode
+   restriction (nVHE is covered too). The counter is trapped with an
+   offset only, as before.
+ - Drop the handling of missing FEAT_ECV: these CPUs always have it.
+ - Do not apply the workaround in a guest hypervisor: only match CPUs
+   that implement both FEAT_VHE and FEAT_E2H0, so that L0 alone handles
+   the erratum.
+ - pKVM: do not emulate the registers in EL2, let the host do it as for
+   the physical timer. With the erratum, EL2 no longer writes its own
+   copy of the vtimer state back to the hardware.
+ - Drop the KUnit test and use counter values valid for any counter
+   width in the selftest.
+ - Replace the patch that made the cycles to ns conversion overflow safe
+   with a smaller one: do not return 0 when the conversion wraps for a
+   far away deadline.
+
+Changes since v1:
+
+ - Add a Fixes tag to the cycle-to-nanosecond conversion fix.
+ - Remove the AArch32 virtual timer register additions and correct the
+   hardware CVAL translation when the CNTVOFF workaround is active.
+ - Handle the virtual timer accesses of protected guests in EL2 rather
+   than forwarding them to the host, in a separate patch.
+ - Require KUNIT=y and make the KUnit tests table-driven boundary
+   checks.
+ - Replace the far-deadline and nested selftests with one short check
+   in arch_timer_edge_cases that does not wait.
+ - Update the testing results.
+
+v2: https://lore.kernel.org/kvmarm/cover.1798440271.git.haseeb.ashraf@siemens.com/
+v1: https://lore.kernel.org/kvmarm/cover.1796901286.git.haseeb.ashraf@siemens.com/
+
+Haseeb Ashraf (4):
+  KVM: arm64: timer: Don't report an unexpired timer as expired
+  KVM: arm64: Work around AmpereOne timer erratum AC04_CPU_14
+  KVM: arm64: pkvm: Let the host emulate the vtimer registers
+  KVM: selftests: arm64: Test timer deadlines 2^63 counts ahead
+
+ Documentation/arch/arm64/silicon-errata.rst   |  2 +
+ arch/arm64/Kconfig                            | 20 +++++++
+ arch/arm64/kernel/cpu_errata.c                | 34 +++++++++++
+ arch/arm64/kvm/arch_timer.c                   | 51 +++++++++++++---
+ arch/arm64/kvm/hyp/nvhe/hyp-main.c            |  9 +++
+ arch/arm64/kvm/hyp/nvhe/sys_regs.c            |  3 +
+ arch/arm64/kvm/hyp/nvhe/timer-sr.c            |  7 ++-
+ arch/arm64/kvm/hyp/vhe/switch.c               |  8 ++-
+ arch/arm64/tools/cpucaps                      |  1 +
+ include/kvm/arm_arch_timer.h                  | 58 ++++++++++++++++++-
+ .../kvm/arm64/arch_timer_edge_cases.c         | 58 +++++++++++++++++++
+ 11 files changed, 235 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Skip the hVHE replay on CPU_ON and
+[PATCH RFC 1/3] KVM: arm64: Skip the hVHE replay on CPU_ON and
+Author: 차동현 <dhyun.cha@samsung.com>
+
+
+On a hVHE system the CPU entry path runs __kvm_init_el2_state() with
+HCR_EL2.E2H clear, and ___kvm_hyp_init() then replays it once the E2H bit
+has been written, so that the EL2 state is set up twice with the MMU and
+the caches off.
+
+The init params already say whether the host runs as hVHE. Use that to set
+E2H before the first run and enter a variant of ___kvm_hyp_init() that
+skips the replay, so that __kvm_init_el2_state() runs once. This also
+avoids probing the CPU for VHE-only support on this path. nVHE keeps the
+existing sequence.
+
+Assisted-by: LLM
+Signed-off-by: Donghyun Cha <dhyun.cha@samsung.com>
+---
+ arch/arm64/kvm/hyp/nvhe/hyp-init.S | 42 ++++++++++++++++++++++++++++--
+ 1 file changed, 40 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+New:  KVM: arm64: Speed up the hVHE CPU_ON/CPU_SUSPEND
+[PATCH RFC 0/3] KVM: arm64: Speed up the hVHE CPU_ON/CPU_SUSPEND
+Author: 차동현 <dhyun.cha@samsung.com>
+
+When a CPU enters pKVM through CPU_ON or through a deep CPU_SUSPEND, EL2 starts
+with the MMU and the caches off, as PSCI requires. On a hVHE system the entry
+path then runs __kvm_init_el2_state() twice in that state: once with
+HCR_EL2.E2H clear, and once more as a "replay" in ___kvm_hyp_init() after the
+E2H bit has been written. Each run is a long sequence of system register
+accesses executed one instruction at a time from DRAM.
+
+This RFC has three small changes, mainly for the hVHE case:
+
+ 1. Use the E2H bit of the init params to tell hVHE from nVHE, set E2H before
+    the first run and skip the replay, so that __kvm_init_el2_state() runs
+    once. nVHE keeps the existing sequence.
+ 2. Turn the MMU and the caches on first and run __kvm_init_el2_state() from
+    the hyp mapping, with VTTBR_EL2 saved and restored around it since
+    init_el2_state resets it.
+ 3. Enable the EL2 I-cache at the start of the entry path, as it does not
+    depend on the MMU.
+
+Results: on an arm64 SoC running an Android based kernel, fewer instructions
+are executed in the NS-EL2 part of a CPU_SUSPEND wakeup with these changes,
+and that part takes less time.
+
+Open questions:
+ - Is it safe to rely on the I-cache holding no stale lines at this point, or
+   should an IC IALLU precede enabling it?
+ - Is it acceptable to rely on the E2H bit of kvm_nvhe_init_params->hcr_el2
+   to decide hVHE here?
+ - Running init_el2_state with the MMU on changes the order of the entry
+   path. Is there anything in init_el2_state that must run with the MMU off?
+
+Testing: built arm64 defconfig with clang and booted on QEMU (virt,
+virtualization=on, gic-version=3, -cpu max, 4 CPUs) as protected hVHE and as
+protected nVHE. In both modes, 20 rounds of offlining and onlining CPU1-3
+passed, which takes the CPU_ON entry path. QEMU does not model the caches, so
+this says nothing about the cache related safety of patches 2 and 3. The
+power-down CPU_SUSPEND resume path was not exercised on this tree, as QEMU's
+PSCI does not power the CPU down.
+
+Variants of these changes for an Android 7.3 based kernel were also run on real
+arm64 hardware, where the system booted and suspend/resume worked. They differ
+from this series: patch 1 there assumes hVHE instead of checking the init
+params, and patch 2 also preserves Android specific register state.
+The series is based on v7.4-rc5.
+
+Donghyun Cha (3):
+  KVM: arm64: Skip the hVHE replay on CPU_ON and CPU_SUSPEND entry
+  KVM: arm64: Run __kvm_init_el2_state() with the MMU on on hVHE CPU
+    entry
+  KVM: arm64: Enable the EL2 I-cache early on CPU entry
+
+ arch/arm64/include/asm/el2_setup.h |  8 ++++
+ arch/arm64/kvm/hyp/nvhe/hyp-init.S | 75 +++++++++++++++++++++++++++++-
+ 2 files changed, 81 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
