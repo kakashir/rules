@@ -1,0 +1,659 @@
+
+On /root/mail/repo:
+From f49c216f82 to 1b45b9a0b8
+KVM mailing list update from f49c216f82 to 1b45b9a0b8
+
+Top 15 contributor Email domains (Based on Email Body)
+
+      6 gmail.com
+      1 bytedance.com
+
+Top 15 contributors (Based on Email Body)
+
+      2  EJ Campbell <ej.campbell@gmail.com>
+      1  Zhanpeng Zhang <zhangzhanpeng.jasper@bytedance.com>
+      1  Yuansheng Yang <0xbeac@gmail.com>
+      1  =?utf-8?q?Orkun_Emin_Sar=C4=B1?= <sariorkunemin@gmail.com>
+      1  =?UTF-8?q?=C3=96mer=20Mete=20Kaya?= <omermetekaya0@gmail.com>
+      1  "R. A. Yin" <ryingp@gmail.com>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+[PATCH] KVM: nSVM: Derive L2's EFER.LMA from EFER.LME and CR0.PG
+Author: Orkun Emin Sarı <sariorkunemin@gmail.com>
+
+VMRUN ignores EFER.LMA in the VMCB save area, and nested_vmcb_check_save()
+accordingly doesn't check it against EFER.LME and CR0.PG.
+nested_vmcb02_prepare_save() only clears EFER.LMA when EFER.LME is clear
+and otherwise relies on svm_set_cr0() to fix it up. But svm_set_cr0() only
+updates EFER.LMA when CR0.PG changes, and L1 is always paging when it
+executes VMRUN. So if vmcb12 has EFER.LME=1, EFER.LMA=0, CR0.PG=1 and
+CR4.PAE=1, vcpu->arch.efer ends up with EFER.LMA clear even though
+EFER.LME, CR0.PG and CR4.PAE are all set.
+
+Since commit a9ec87610ccf ("KVM: x86: Recompute EFER.LMA instead of
+inheriting the current value on EFER writes"), the next EFER write that
+KVM handles for L2, e.g. a WRMSR to EFER that L1 doesn't intercept or
+KVM_SET_MSRS from userspace, recomputes EFER.LMA and hits the
+WARN_ON_ONCE() in set_efer(). The stale value also feeds is_long_mode()
+and the MMU role until then.
+
+Do what VMRUN does and derive EFER.LMA from EFER.LME and CR0.PG instead.
+nested_vmcb_check_save() already guarantees CR4.PAE when both are set.
+This also covers the opposite case of a stale EFER.LMA=1 with CR0.PG=0
+in vmcb12.
+
+Fixes: a9ec87610ccf ("KVM: x86: Recompute EFER.LMA instead of inheriting the current value on EFER writes")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-182134@kernel.org/
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Orkun Emin Sarı <sariorkunemin@gmail.com>
+---
+Sashiko flagged this path in its review of the EFER.LMA series. On v1
+Sean replied that this looks like a KVM bug and that the WARN should stay
+and the underlying bug be fixed; on v2 he doubted the reports were
+reachable. As far as I can tell L1 only needs to run L2 with
+EFER.LME=1, EFER.LMA=0, CR0.PG=1, CR4.PAE=1 in vmcb12, which
+nested_vmcb_check_save() accepts, and not intercept EFER writes. I
+didn't find a fix on the list or in kvm-x86/next, so here is one for
+the VMRUN path.
+
+The same reports also describe L1's EFER restored from vmcb01 on
+
+"KVM: nSVM: Check validity of vmcs01 save area copied from SMRAM on RSM"
+series touches the RSM side.
+
+Based on current mainline (f69035c81d). Build-tested with LLVM=1 W=1 on
+x86_64. Not tested on AMD hardware, and no reproducer was run.
+---
+ arch/x86/kvm/svm/nested.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH 2/2] KVM: selftests: Test that a PV kick survives an async page-ready
+Author: EJ Campbell <ej.campbell@gmail.com>
+
+Kick a vCPU while a page it touched is missing in the host, and then
+provide the page. The vCPU then executes HLT with interrupts disabled,
+and the kick must keep that HLT from blocking.
+
+The bug only shows if KVM handles the completion before the vCPU executes
+HLT, so the test tries 100 pages to hit that order.
+
+Without the previous patch, the vCPU stays halted at the first or second
+page in each of ten runs on an Intel Xeon Platinum 8259CL. With it, all ten
+runs pass.
+
+Signed-off-by: EJ Campbell <ej.campbell@gmail.com>
+---
+Claude wrote this test. I reviewed all of it.
+
+ tools/testing/selftests/kvm/Makefile.kvm      |   1 +
+ .../selftests/kvm/x86/pv_kick_async_pf_test.c | 165 ++++++++++++++++++
+ 2 files changed, 166 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH 1/2] KVM: x86: Keep a pending PV kick across an async
+Author: EJ Campbell <ej.campbell@gmail.com>
+
+Don't call kvm_set_mp_state() from kvm_arch_async_page_present() if the
+vCPU is already runnable. The call also clears pv_unhalted, which drops a
+PV kick (KVM_HC_KICK_CPU) that the vCPU has not used yet.
+
+A PV spinlock waiter checks the lock and then executes HLT. If the lock
+holder kicks it in between, pv_unhalted remembers the kick and the HLT
+does not block.
+
+If KVM handles the completion of an async page fault after the kick but
+before the HLT, it clears pv_unhalted and the HLT blocks. With interrupts
+disabled, the waiter can't be woken by a maskable interrupt, and a CPU
+that waits for it to handle an IPI can spin forever.
+
+This also affects guests that have not enabled async page faults. KVM
+blocks their vCPU through apf.halted while the page is missing, with
+mp_state still RUNNABLE, and handles the completion in the same function.
+
+During KVM_RUN, the vCPU is always runnable at this point, so the call
+only clears pv_unhalted. Keep it for a write to MSR_KVM_ASYNC_PF_ACK from
+userspace, which can find a vCPU that isn't runnable.
+
+This happened on an oversubscribed host, with guests restored from a
+snapshot through userfaultfd. They take many async page faults right after
+the restore, and 26 of 900 guests with two vCPUs hung. This is the trace of
+a guest that hung:
+
+  vcpu0 kvm_hypercall       nr 0x5 a0 0x0 a1 0x1      (KVM_HC_KICK_CPU)
+  vcpu0 kvm_apic_accept_irq apicid 1 vec 0 (Res3|edge)
+  vcpu1 kvm_async_pf_ready  token 0xe9001 gva 0x4e4cd20
+  vcpu1 kvm_exit            reason HLT
+  (no kvm_vcpu_wakeup for vcpu1)
+
+The next patch adds a selftest, which fails without this change.
+
+A kick now stays pending until the next HLT, as it did before the commit
+below. Until then, KVM retries an access to a missing page instead of
+blocking the vCPU.
+
+Fixes: e9cb61055fee ("KVM: x86: Clear pv_unhalted on all transitions
+to KVM_MP_STATE_RUNNABLE")
+Cc: stable@vger.kernel.org
+Signed-off-by: EJ Campbell <ej.campbell@gmail.com>
+---
+Claude found the cause, and wrote and tested this patch. I reviewed all of
+it.
+
+I tested the series on bare metal, on an Intel Xeon Platinum 8259CL running
+the kernel it applies to, with and without the patch:
+- The selftest in 2/2 fails 10/10 without the patch and passes 10/10 with
+  it.
+- I restored 900 guests with two vCPUs, 100 at a time, while all 96 CPUs
+  were busy. Without the patch, 26 of them hung. With it, none did.
+- The 114 other KVM selftests I ran give the same results with and without
+  the patch: 90 pass and 24 are skipped.
+- KVM-unit-tests also gives the same results: 64 pass and 24 are skipped.
+
+With NUMA balancing on, mmu_stress_test took longer than the 2 minutes I
+gave it, with and without the patch, and it held up the tests after it. I
+ran those tests again with NUMA balancing off, and all of them passed. The
+numbers above include that.
+
+I also tested an earlier version of the series on an AMD EPYC 9R45 with
+Ubuntu's 7.0.0-1021-aws kernel. The new selftest fails 10/10 without the
+patch and passes 10/10 with it. The 114 other KVM selftests and
+KVM-unit-tests give the same results with and without the patch.
+
+ arch/x86/kvm/x86.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH] vhost-scsi: sync RCU readers when freeing workers
+Author: Yuansheng Yang <0xbeac@gmail.com>
+
+vhost_scsi_release() calls vhost_dev_cleanup(&vs->dev, false), which
+skips synchronize_rcu() before vhost_workers_free() destroys the vhost
+workers.  A concurrent lockless vhost_vq_work_queue() caller can have
+already fetched vq->worker under rcu_read_lock() and then queue work on
+the freed worker.
+
+Pass sync=true so workers are only freed after RCU readers complete.
+
+Fixes: 5efd97e6f0c7 ("vhost: synchronize with RCU readers when freeing workers")
+Signed-off-by: Yuansheng Yang <0xbeac@gmail.com>
+---
+ drivers/vhost/scsi.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v3] vhost_net: do not busy poll a virtqueue without a backend
+Author: Ömer Mete Kaya <omermetekaya0@gmail.com>
+
+vhost_net_busy_poll() disables and enables notifications on the paired
+virtqueue without checking that its ring can be used. When polling from
+the RX path it also reads the avail ring of the TX virtqueue.
+
+The ring addresses are only validated when a backend is set, so vhost can
+access a ring that is not in use or was never validated. A backend alone
+is not enough either: VHOST_SET_FEATURES can clear the ring addresses when
+VIRTIO_F_ACCESS_PLATFORM changes, and with an IOTLB the metadata has to be
+prefetched first, as handle_rx() and handle_tx() do for their own ring.
+
+Leave the paired virtqueue alone in these cases and keep polling the
+active one.
+
+Found by Sashiko. Tested in QEMU, 30 runs each:
+
+- backend on one queue only, both directions: used->flags of the idle ring
+  is overwritten in all runs without this patch and in none with it
+- both backends set, ring addresses of the RX queue cleared by enabling
+  VIRTIO_F_ACCESS_PLATFORM: GIOVA 0 is overwritten in all runs without
+  this patch and in none with it
+
+Busy polling of the active queue still works in all cases.
+
+Fixes: 030881372460 ("vhost_net: basic polling support")
+Signed-off-by: Ömer Mete Kaya <omermetekaya0@gmail.com>
+---
+Changes in v3:
+- Also check vq_meta_prefetch() on the paired virtqueue, and do not read
+  its avail ring in either direction if it is not usable
+
+ drivers/vhost/net.c |   18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] RISC-V: KVM: Fix overflow reporting in PMU snapshots
+Author: Zhanpeng Zhang <zhangzhanpeng.jasper@bytedance.com>
+
+COUNTER_STOP only sets snapshot bits for counters that overflowed.
+If counter 3 overflows in one interval and only counter 4 overflows
+in the next, the second snapshot reports both. With RESET, KVM
+clears the snapshot bit even if the counter just overflowed.
+
+Copy each counter's live overflow bit when saving its value. Use
+BIT_ULL() so clearing a bit preserves the upper half of the 64-bit
+mask on RV32. On RESET, clear the live bit and leave the snapshot
+intact.
+
+Fixes: 16b0bde9a37c ("RISC-V: KVM: Add perf sampling support for guests")
+Signed-off-by: Zhanpeng Zhang <zhangzhanpeng.jasper@bytedance.com>
+---
+ arch/riscv/kvm/vcpu_pmu.c | 12 +++---------
+ 1 file changed, 3 insertions(+), 9 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH] KVM: x86/mmu: Don't reuse a root if the new MMU context needs PAE roots
+Author: R. A. Yin <ryingp@gmail.com>
+
+Free the current root and skip the search for a cached root if the new
+MMU context shadows PAE or 32-bit paging, instead of only checking whether
+the current root is a "special" root.
+
+For nested NPT, the level in the root role is always the host's TDP level.
+The root role is therefore the same for an L1 that uses 4-level paging and
+an L1 that uses PAE paging, and so a 4-level root can be found and reused
+for a PAE L1.  But a PAE L1 needs pae_root, which is allocated and filled
+only when a new root is loaded.  As a result, KVM walks a NULL pae_root,
+e.g. in kvm_mmu_sync_roots(), and the host crashes.
+
+  BUG: kernel NULL pointer dereference, address: 0000000000000000
+  RIP: 0010:kvm_mmu_sync_roots+0x63/0x120
+  Call Trace:
+   kvm_arch_vcpu_ioctl_run+0xa02/0x1c50
+   kvm_vcpu_ioctl+0x2b1/0x8e0
+
+Normally a stale 4-level root can't be left over, as KVM resets the MMU and
+frees all roots when L1 changes its paging mode.  KVM_SET_NESTED_STATE also
+replaces the L1 state that selects the nested NPT format, but does not
+reset the MMU.  The crash can therefore be triggered by any process that
+can open /dev/kvm on an AMD host with nested virtualization and NPT
+enabled.
+
+Special roots are never cached, so skipping the search does not lose a
+usable root.  The only extra cost is that a 4-level root that is current
+when switching to a PAE or 32-bit context is freed instead of cached.
+
+Found by fuzzing the unmodified shadow MMU code in a user space harness.
+The harness and this patch were written with the help of an AI (Claude).
+Reproduced on v7.4 in QEMU; the crash is gone with this change.
+
+Fixes: 096586fda522 ("KVM: nSVM: Correctly set the shadow NPT root level in its MMU role")
+Cc: stable@vger.kernel.org
+Signed-off-by: R. A. Yin <ryingp@gmail.com>
+---
+Tested on v7.4 only.  Applies to current mainline and to kvm-x86/next.
+
+I will send the reproducer to Sean and Paolo privately.
+
+ arch/x86/kvm/mmu/mmu.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+----------------------------------------------------------------------
+
+On /root/mail/repo_armkvm:
+From 6cdf90db70 to 8a2eb1e452
+KVM mailing list update from 6cdf90db70 to 8a2eb1e452
+
+Top 15 contributor Email domains (Based on Email Body)
+
+      8 kylinos.cn
+
+Top 15 contributors (Based on Email Body)
+
+      8  Hongyu Xie <xiehongyu1@kylinos.cn>
+
+===== Patch list in this time period =====
+
+
+===== Patch Commit Messages ====
+
+[PATCH v5 7/7] lkdtm/bugs & watchdog: add KUnit white-box and arm64 hardlockup fault-injection tests
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+Add per-patch KUnit unit/white-box tests and deterministic LKDTM
+fault-injection triggers for the arm64 hardlockup blind-spot
+mitigations:
+
+- kernel/watchdog_kunit.c (CONFIG_WATCHDOG_KUNIT_TEST): 11 KUnit unit
+  and white-box tests covering Patch 1 (touch budget saturation and
+  runtime increase), Patch 2 (arm64 PV_TIME_ST threshold & pause
+  detection), Patch 3 (WDOG_STOP_ON_PANIC policy & atomic panic stop
+  handler), Patch 4 (cpuhp stall state & step name resolution),
+  Patch 5 (arm_pmuv3 watchdog cycle counter filter), and Patch 6
+  (nohz_full per-CPU heartbeat FSM & APIs).
+- drivers/misc/lkdtm/bugs.c: add HARDLOCKUP_TOUCH, HARDLOCKUP_DAIF,
+  HARDLOCKUP_WFI, HARDLOCKUP_ALLCPU, CPUHP_AP_STALL, and NOHZ_HB_STALL
+  crash types.
+
+Signed-off-by: Hongyu Xie <xiehongyu1@kylinos.cn>
+---
+ drivers/misc/lkdtm/bugs.c | 173 ++++++++++++
+ kernel/Makefile           |   1 +
+ kernel/watchdog_kunit.c   | 536 ++++++++++++++++++++++++++++++++++++++
+ lib/Kconfig.debug         |  16 ++
+ 4 files changed, 726 insertions(+)
+
+----------------------------------------------------------------------
+
+[PATCH v5 6/7] watchdog: add cross-CPU idle diagnostics and nohz_full heartbeat monitor
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+Extend hardlockup diagnostics to address two blind spots:
+
+1. Remote idle/tick context: when a buddy CPU detects a remote
+   hardlockup, log the target CPU's read-only idle_cpu() and
+   tick_nohz_tick_stopped_cpu() state to distinguish legitimate deep
+   cpuidle from an active kernel thread wedged in an IRQ-disabled
+   state.
+2. Isolated nohz_full cores: provide cacheline-aligned per-CPU lockless
+   heartbeat APIs (watchdog_nohz_heartbeat_register, unregister, kick)
+   and /proc/sys/kernel/watchdog_nohz_thresh (default 0, disabled) so
+   housekeeping CPUs can externally monitor isolated polling loops with
+   zero atomic RMW or tick/NMI jitter, polling only a hotplug-gated
+   registered cpumask from an on-demand 1 Hz unpinned timer and unbound
+   system_dfl_long_wq work item preferring HK_TYPE_KERNEL_NOISE and
+   HK_TYPE_DOMAIN housekeeping CPUs.
+
+Signed-off-by: Hongyu Xie <xiehongyu1@kylinos.cn>
+---
+ .../admin-guide/kernel-parameters.txt         |   7 +
+ Documentation/admin-guide/sysctl/kernel.rst   |  16 +
+ include/linux/nmi.h                           |  29 +
+ kernel/watchdog.c                             | 497 +++++++++++++++++-
+ 4 files changed, 548 insertions(+), 1 deletion(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 5/7] perf: arm_pmuv3: reserve cycle counter for kernel hardlockup watchdog
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+On arm64 platforms using CONFIG_HARDLOCKUP_DETECTOR_PERF with NMI-capable
+PMU interrupts, pinned userspace or profiling CPU_CYCLES events can
+occupy PMCCNTR_EL0 and exhaust hardware counters, causing hardlockup
+watchdog scheduling or hotplug re-enablement to fail with -EAGAIN and
+move into PERF_EVENT_STATE_ERROR.
+
+Add a read-only (0444) module parameter reserve_cycle_for_watchdog
+(enabled by default when CONFIG_HARDLOCKUP_DETECTOR_PERF=y) in
+arm_pmuv3 and document arm_pmuv3.reserve_cycle_for_watchdog= in
+kernel-parameters.txt. Record per-PMU NMI delivery capability in
+armpmu->irq_is_nmi whenever any supported CPU has an NMI-capable PMU
+interrupt upon PMU registration and ACPI CPU association. Publish
+per-CPU perf watchdog configuration and fallback state via
+watchdog_hardlockup_start()/enable()/disable() with O(1) fast-path
+counters so lockless queries in hardlockup_detector_perf_uses_cycles()
+avoid racy bitmap reads and unnecessary scans. When reservation is
+enabled on an NMI-capable PMU with sufficient general-purpose counters
+(accounting for chained even/odd counter pairs independently of stale
+hw.idx on pre-FEAT_PMUv3p5 PMUs) and the perf hardlockup watchdog uses
+CPU_CYCLES, non-watchdog CPU_CYCLES events (identified via
+hardlockup_detector_perf_is_watchdog_event()) decline PMCCNTR_EL0 in
+armv8pmu_can_use_pmccntr() and fall back to general-purpose
+programmable counters (while rejecting 64-bit direct user-access cycle
+events on pre-ARMv8.5 PMUs lacking FEAT_PMUv3p5 long event counters),
+keeping PMCCNTR_EL0 available for the kernel hardlockup watchdog.
+
+Signed-off-by: Hongyu Xie <xiehongyu1@kylinos.cn>
+---
+ .../admin-guide/kernel-parameters.txt         |  11 ++
+ drivers/perf/arm_pmu.c                        |  48 +++--
+ drivers/perf/arm_pmu_acpi.c                   |   1 +
+ drivers/perf/arm_pmuv3.c                      | 122 +++++++++++--
+ include/linux/nmi.h                           |  19 ++
+ include/linux/perf/arm_pmu.h                  |   2 +
+ include/linux/perf/arm_pmuv3.h                |   5 +
+ kernel/watchdog_perf.c                        | 166 +++++++++++++++++-
+ 8 files changed, 346 insertions(+), 28 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 4/7] cpu/hotplug: add AP state transition stall timeout and backtrace diagnostics
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+During CPU hotplug bringup or teardown, the lockup detector on the
+target AP is offline or not yet active. Because wait_for_ap_thread()
+waits indefinitely with wait_for_completion(), an AP wedged in a
+CPUHP_AP_* callback causes a silent hang on the control CPU without
+identifying the stuck state or capturing the AP's stack.
+
+Add a configurable core parameter cpuhp_ap_timeout (default 15 seconds,
+0 disables) and poll completion in wait_for_ap_thread() using
+wait_for_completion_timeout() with overflow-safe clamping. Upon
+timeout, log the exact CPU number, state ID, step name, direction, and
+elapsed seconds. Select st->thread vs idle_thread_get(cpu) according to
+whether the caller is waiting on the per-CPU cpuhp thread or the AP
+idle task (independently of cpu_online(cpu)), while still invoking
+trigger_single_cpu_backtrace(cpu) when cpu_online(cpu) is true, capping
+each diagnostic path to 3 attempts while preserving state machine
+integrity until the AP completes.
+
+Signed-off-by: Hongyu Xie <xiehongyu1@kylinos.cn>
+---
+ .../admin-guide/kernel-parameters.txt         |   8 ++
+ include/linux/cpuhotplug.h                    |   7 +
+ kernel/cpu.c                                  | 136 +++++++++++++++---
+ 3 files changed, 135 insertions(+), 16 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 3/7] watchdog: add WDOG_STOP_ON_PANIC support and wire up sbsa_gwdt
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+During a kernel panic on arm64 servers, an active short-timeout
+hardware watchdog such as ARM SBSA GWDT can assert a WS1 reset before
+pstore/ramoops flushes, panic console output, panic_timeout delay, or
+crash_kexec_post_notifiers kdump transitions complete.
+
+Introduce WDOG_ATOMIC_PANIC_STOP (marking lockless, atomic-safe
+ops->stop() callbacks), WDOG_STOP_ON_PANIC, watchdog_stop_on_panic(),
+and a high-priority (INT_MAX) atomic panic_notifier_list hook (plus
+the global watchdog.stop_on_panic override parameter) in watchdog_core
+so opted-in or atomic-safe hardware watchdogs are stopped early on
+panic without risking deadlocks or sleeping calls from non-atomic
+drivers. Publish WDOG_HW_RUNNING before invoking ops->start() (clearing
+it on error) so a panic racing with cold watchdog start is still caught.
+Expose sbsa_gwdt.stop_on_panic to opt into stopping SBSA GWDT on panic,
+and document both parameters along with the crash_kexec_post_notifiers
+requirement for kdump.
+
+Signed-off-by: Hongyu Xie <xiehongyu1@kylinos.cn>
+---
+ .../admin-guide/kernel-parameters.txt         |  20 ++++
+ .../watchdog/watchdog-parameters.rst          |  11 ++
+ drivers/watchdog/sbsa_gwdt.c                  |  12 +-
+ drivers/watchdog/watchdog_core.c              | 106 +++++++++++++++++-
+ drivers/watchdog/watchdog_dev.c               |  14 ++-
+ include/linux/watchdog.h                      |  30 +++++
+ 6 files changed, 189 insertions(+), 4 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 2/7] arm64: paravirt: implement kvm_check_and_clear_guest_paused() via PV_TIME_ST
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+On arm64 virtualized guests, arch/arm64 falls back to
+asm-generic/kvm_para.h where kvm_check_and_clear_guest_paused() always
+returns false. When a VM or vCPU experiences severe host CPU starvation
+or VM-wide suspension, guest stall detectors can emit false-positive
+softlockup, hardlockup, RCU CPU stall, or workqueue stall warnings upon
+resume.
+
+Provide standalone arch/arm64/include/uapi/asm/kvm_para.h and
+arch/arm64/include/asm/kvm_para.h headers, and implement
+kvm_check_and_clear_guest_paused() in arch/arm64/kernel/paravirt.c under
+CONFIG_PARAVIRT when SMCCC PV_TIME_ST is active (pv_time_active):
+
+- Initialize per-CPU stolen-time baselines before publishing reg->kaddr
+  under raw_spin_lock_irqsave() during CPU online (and unpublish via RCU
+  before teardown) so hotplug IRQs cannot observe lifetime steal time
+  against a zero baseline, and sample (stolen_time, monotonic_ns) pairs
+  consistently across mid-sample host preemptions.
+- Cap the active pause threshold against the shortest enabled lockup,
+  RCU CPU stall (rcu_jiffies_till_stall_check() / 2), and workqueue
+  watchdog (wq_watchdog_thresh_secs() / 2) timeout with a 1s floor, and
+  refresh baselines at 1 Hz during normal <=75% steal execution without
+  erasing unconsumed >= thresh_ns pause bursts on tickless CPUs.
+- Scope resets by pause blast radius: per-vCPU steal bursts touch only
+  the affected CPU's softlockup, hardlockup, and bound-pool workqueue
+  timestamps (without blinding global hung-task, unbound workqueue, or
+  unrelated RCU stall detection), whereas VM-wide pauses across online
+  CPUs reset global softlockup, workqueue, clocksource, hung-task, and
+  RCU stall state (and RCU-blocking vCPUs experiencing >= half-RCU-stall
+  host pauses reset the RCU stall timer).
+
+Signed-off-by: Hongyu Xie <xiehongyu1@kylinos.cn>
+---
+ arch/arm64/include/asm/kvm_para.h      |  32 ++
+ arch/arm64/include/asm/paravirt.h      |   9 +
+ arch/arm64/include/uapi/asm/Kbuild     |   2 -
+ arch/arm64/include/uapi/asm/kvm_para.h |  11 +
+ arch/arm64/kernel/paravirt.c           | 509 ++++++++++++++++++++++++-
+ include/linux/rcutiny.h                |   1 +
+ include/linux/rcutree.h                |   2 +
+ include/linux/workqueue.h              |   4 +
+ kernel/rcu/tree_stall.h                |  12 +
+ kernel/workqueue.c                     |  13 +
+ 10 files changed, 580 insertions(+), 15 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 1/7] watchdog: add touch budget limit to detect touch_nmi_watchdog() livelocks
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+Currently, if kernel code loops with interrupts disabled while
+repeatedly calling touch_nmi_watchdog(), watchdog_hardlockup_check()
+unconditionally resets hrtimer_interrupts_saved and returns without
+ever reporting a hardlockup. This creates a livelock blind spot where
+the detector appears active yet remains blind to stuck slow-path loops.
+
+Introduce a per-CPU consecutive touch exemption counter
+(watchdog_hardlockup_touch_consec) bounded by a new sysctl
+/proc/sys/kernel/watchdog_touch_budget and boot parameter
+watchdog_touch_budget= (range 0..100, default: 0 to preserve legacy
+unlimited touch_nmi_watchdog() semantics opt-in). When set to a non-zero
+value, exemptions are scaled by watchdog_hardlockup_miss_thresh so the
+budget measures full watchdog_thresh intervals consistently across both
+buddy and perf detectors, and active KGDB debugger sessions remain
+automatically exempted. The counter resets whenever real
+hrtimer_interrupts progress is observed. Once consecutive exemptions
+without hrtimer progress exceed the budget, log exhaustion and let
+standard hardlockup detection and stack dumping proceed at its normal
+cadence. In buddy mode, serialize per-CPU touch/miss state updates and
+gate buddy checking around CPU hotplug teardown to prevent races with
+hrtimer_cancel().
+
+Signed-off-by: Hongyu Xie <xiehongyu1@kylinos.cn>
+---
+ .../admin-guide/kernel-parameters.txt         |   9 +
+ Documentation/admin-guide/sysctl/kernel.rst   |  17 +
+ include/linux/nmi.h                           |   5 +
+ kernel/watchdog.c                             | 323 ++++++++++++++++--
+ 4 files changed, 325 insertions(+), 29 deletions(-)
+
+----------------------------------------------------------------------
+
+[PATCH v5 0/7] arm64/watchdog: close hardlockup detection and debuggability blind spots
+Author: Hongyu Xie <xiehongyu1@kylinos.cn>
+
+This v5 series hardens all 7 patches based on multi-round per-patch
+blind review, module/Kconfig build-matrix verification, and QEMU
+regression testing:
+
+- Patch 1 (watchdog touch budget): default watchdog_touch_budget to 0
+  (opt-in to preserve legacy touch_nmi_watchdog() semantics), scale
+  exemptions by watchdog_hardlockup_miss_thresh across buddy and perf
+  detectors, serialize buddy per-CPU state updates, and gate buddy
+  checks around CPU hotplug teardown.
+- Patch 2 (arm64 paravirt PV_TIME_ST): initialize per-CPU stolen-time
+  baselines before publishing reg->kaddr under raw_spin_lock_irqsave()
+  (unpublishing via RCU before teardown), sample (stolen_time,
+  monotonic_ns) consistently, cap the pause threshold against lockup,
+  RCU CPU stall (rcu_jiffies_till_stall_check() / 2), and workqueue
+  watchdog (wq_watchdog_thresh_secs() / 2) timeouts, and drop stray
+  static_key redeclarations.
+- Patch 3 (WDOG_STOP_ON_PANIC / sbsa_gwdt): add WDOG_ATOMIC_PANIC_STOP
+  so only lockless, atomic-safe ops->stop() callbacks execute from the
+  INT_MAX atomic panic notifier, publish WDOG_HW_RUNNING before
+  ops->start() (clearing on error), and document
+  crash_kexec_post_notifiers.
+- Patch 4 (cpu/hotplug AP stall): select st->thread vs
+  idle_thread_get(cpu) strictly by caller context independently of
+  cpu_online(cpu) while gating trigger_single_cpu_backtrace() on
+  cpu_online(cpu).
+- Patch 5 (arm_pmuv3 cycle counter reservation): make
+  reserve_cycle_for_watchdog read-only (0444), document
+  arm_pmuv3.reserve_cycle_for_watchdog= in kernel-parameters.txt, add
+  memory-barrier pairing comments for cpu_irq/cpu_irq_ops release/
+  acquire ordering, and tighten per-PMU NMI and chained-counter checks.
+- Patch 6 (cross-CPU idle diagnostics & nohz_full heartbeat): report
+  factual remote idle_cpu= and tick_stopped= state without heuristic
+  labels, and prefer HK_TYPE_KERNEL_NOISE / HK_TYPE_DOMAIN housekeeping
+  CPUs with an unpinned 1 Hz timer and unbound system_dfl_long_wq.
+- Patch 7 (KUnit & LKDTM tests): keep upstreamable LKDTM fault-injection
+  triggers (HARDLOCKUP_TOUCH, HARDLOCKUP_DAIF, HARDLOCKUP_WFI,
+  HARDLOCKUP_ALLCPU, CPUHP_AP_STALL, NOHZ_HB_STALL) and 11 KUnit test
+  cases verified both built-in and as loadable modules.
+
+Verified on arm64 across 4 configurations (CONFIG_KUNIT=y buddy,
+CONFIG_HARDLOCKUP_DETECTOR_PERF=y, CONFIG_KUNIT=n, and CONFIG_MODULES=y
+with CONFIG_LKDTM=m + CONFIG_WATCHDOG_KUNIT_TEST=m + modpost: 0 errors),
+QEMU KUnit 11/11 PASS plus runtime fault-injection scenarios, and
+scripts/checkpatch.pl --strict (0 errors, 0 code warnings).
+
+Hongyu Xie (7):
+  watchdog: add touch budget limit to detect touch_nmi_watchdog()
+    livelocks
+  arm64: paravirt: implement kvm_check_and_clear_guest_paused() via
+    PV_TIME_ST
+  watchdog: add WDOG_STOP_ON_PANIC support and wire up sbsa_gwdt
+  cpu/hotplug: add AP state transition stall timeout and backtrace
+    diagnostics
+  perf: arm_pmuv3: reserve cycle counter for kernel hardlockup watchdog
+  watchdog: add cross-CPU idle diagnostics and nohz_full heartbeat
+    monitor
+  lkdtm/bugs & watchdog: add KUnit white-box and arm64 hardlockup
+    fault-injection tests
+
+ .../admin-guide/kernel-parameters.txt         |  55 ++
+ Documentation/admin-guide/sysctl/kernel.rst   |  33 +
+ .../watchdog/watchdog-parameters.rst          |  11 +
+ arch/arm64/include/asm/kvm_para.h             |  32 +
+ arch/arm64/include/asm/paravirt.h             |   9 +
+ arch/arm64/include/uapi/asm/Kbuild            |   2 -
+ arch/arm64/include/uapi/asm/kvm_para.h        |  11 +
+ arch/arm64/kernel/paravirt.c                  | 509 ++++++++++-
+ drivers/misc/lkdtm/bugs.c                     | 173 ++++
+ drivers/perf/arm_pmu.c                        |  48 +-
+ drivers/perf/arm_pmu_acpi.c                   |   1 +
+ drivers/perf/arm_pmuv3.c                      | 122 ++-
+ drivers/watchdog/sbsa_gwdt.c                  |  12 +-
+ drivers/watchdog/watchdog_core.c              | 106 ++-
+ drivers/watchdog/watchdog_dev.c               |  14 +-
+ include/linux/cpuhotplug.h                    |   7 +
+ include/linux/nmi.h                           |  53 ++
+ include/linux/perf/arm_pmu.h                  |   2 +
+ include/linux/perf/arm_pmuv3.h                |   5 +
+ include/linux/rcutiny.h                       |   1 +
+ include/linux/rcutree.h                       |   2 +
+ include/linux/watchdog.h                      |  30 +
+ include/linux/workqueue.h                     |   4 +
+ kernel/Makefile                               |   1 +
+ kernel/cpu.c                                  | 136 ++-
+ kernel/rcu/tree_stall.h                       |  12 +
+ kernel/watchdog.c                             | 820 +++++++++++++++++-
+ kernel/watchdog_kunit.c                       | 536 ++++++++++++
+ kernel/watchdog_perf.c                        | 166 +++-
+ kernel/workqueue.c                            |  13 +
+ lib/Kconfig.debug                             |  16 +
+ 31 files changed, 2849 insertions(+), 93 deletions(-)
+
+----------------------------------------------------------------------
+
